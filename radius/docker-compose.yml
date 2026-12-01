@@ -4,6 +4,7 @@
 services:
   freeradius:
     image: freeradius/freeradius-server:latest-3.2
+    container_name: spiritnet-freeradius
     network_mode: host          # routers reach us over wg0; CoA replies need real source IPs
     restart: unless-stopped
     command: ["freeradius", "-f", "-l", "stdout"]   # add "-X" for verbose debugging
@@ -20,6 +21,9 @@ services:
     network_mode: host
     restart: unless-stopped
     cap_add: [NET_ADMIN]       # to add/remove WireGuard peers on wg0
+    volumes:
+      # lets the agent restart FreeRADIUS when a router is added (FreeRADIUS reads routers only at startup)
+      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       DATABASE_URL: ${DATABASE_URL}
       WG_INTERFACE: wg0

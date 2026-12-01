@@ -4,6 +4,7 @@
 //  3. Sends queued SMS (public.sms_outbox) via each ISP's Africa's Talking account
 import pg from "pg";
 import { execFile } from "node:child_process";
+import http from "node:http";
 import { promisify } from "node:util";
 import { disconnect } from "./radius.mjs";
 
@@ -43,6 +44,21 @@ async function processCoa() {
   }
 }
 
+// FreeRADIUS loads SQL clients (radius.nas) only at startup, so restart it when routers change.
+// Uses the Docker Engine API over the mounted socket.
+const RADIUS_CONTAINER = process.env.FREERADIUS_CONTAINER ?? "spiritnet-freeradius";
+function restartFreeradius() {
+  if (process.env.RESTART_FREERADIUS === "false") return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { socketPath: "/var/run/docker.sock", path: `/containers/${RADIUS_CONTAINER}/restart?t=2`, method: "POST" },
+      (res) => { res.resume(); res.statusCode < 300 ? resolve() : reject(new Error(`docker restart HTTP ${res.statusCode}`)); },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
 async function syncWireguard() {
   if (process.env.WG_SYNC === "false") return;
   const { rows } = await pool.query(`select wg_public_key as key, host(tunnel_ip) as ip from public.routers
@@ -53,17 +69,24 @@ async function syncWireguard() {
     const [key, ips] = l.split("\t");
     return [key, (ips ?? "").split("/")[0]];
   }));
+  let changed = false;
   for (const [key, ip] of want) {
     if (have.get(key) !== ip) {
       await run("wg", ["set", WG_IF, "peer", key, "allowed-ips", `${ip}/32`]);
       log("wg peer added", ip);
+      changed = true;
     }
   }
   for (const key of have.keys()) {
     if (!want.has(key)) {
       await run("wg", ["set", WG_IF, "peer", key, "remove"]);
       log("wg peer removed", key.slice(0, 8));
+      changed = true;
     }
+  }
+  if (changed) {
+    await restartFreeradius();
+    log("freeradius restarted to load router list");
   }
 }
 

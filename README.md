@@ -52,7 +52,7 @@ flutter run -d chrome --dart-define=SUPABASE_URL=http://127.0.0.1:54321 --dart-d
 cd radius && sudo ./setup-server.sh && cp .env.example .env && docker compose up -d --build
 ```
 
-For the production setup, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+**Step-by-step lab (VirtualBox + MikroTik CHR) and Daraja Till go-live:** [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md). Production checklist: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Tests
 

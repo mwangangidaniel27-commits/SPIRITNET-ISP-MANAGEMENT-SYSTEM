@@ -87,7 +87,8 @@ export async function registerC2B(cfg: PaymentConfig, confirmationUrl: string, v
     method: "POST",
     headers: { Authorization: `Bearer ${await darajaToken(cfg)}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      ShortCode: cfg.shortcode_type === "till" ? (cfg.till_number ?? cfg.shortcode) : cfg.shortcode,
+      // Paybill: the paybill number. Till: the Head Office / Store number (not the till number customers see).
+      ShortCode: cfg.shortcode,
       ResponseType: "Completed", // if our validation URL is unreachable, Safaricom completes the payment anyway
       ConfirmationURL: confirmationUrl,
       ValidationURL: validationUrl,
