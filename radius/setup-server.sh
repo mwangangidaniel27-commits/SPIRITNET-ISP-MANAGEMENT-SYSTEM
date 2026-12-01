@@ -20,6 +20,9 @@ ListenPort = ${WG_PORT}
 PrivateKey = $(cat /etc/wireguard/server.key)
 # Peers are managed live by radius-agent from the routers table.
 SaveConfig = false
+# Routers may only talk to this server, never to each other through it.
+PostUp = iptables -I FORWARD 1 -i wg0 -o wg0 -j DROP
+PostDown = iptables -D FORWARD -i wg0 -o wg0 -j DROP
 CONF
 systemctl enable --now wg-quick@wg0
 
@@ -27,6 +30,7 @@ ufw allow OpenSSH
 ufw allow "${WG_PORT}"/udp
 ufw allow in on wg0 to any port 1812 proto udp
 ufw allow in on wg0 to any port 1813 proto udp
+ufw route deny in on wg0 out on wg0
 ufw --force enable
 
 echo

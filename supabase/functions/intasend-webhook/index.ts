@@ -1,14 +1,19 @@
 // IntaSend collection webhook (M-Pesa via IntaSend, cards, bank/PesaLink).
 // Configure in the IntaSend dashboard: URL = /intasend-webhook?t=<tenant id>, plus a challenge string
-// which must match tenant_payment_configs.intasend_webhook_challenge.
+// equal to tenant_payment_configs.intasend_webhook_challenge.
+// FAIL CLOSED: the webhook body is only a hint. The invoice is re-fetched from IntaSend with the
+// tenant's secret key; if that fails we return 503 so IntaSend retries, and nothing is credited.
 import { adminClient, json, loadPaymentConfig } from "../_shared/util.ts";
 import { intasendStatus } from "../_shared/intasend.ts";
+import { decideIntasend, INTASEND_ID, timingSafeEqual } from "../_shared/verify.ts";
 
 const db = adminClient();
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 Deno.serve(async (req) => {
-  const url = new URL(req.url);
-  const tenantId = url.searchParams.get("t") ?? "";
+  if (req.method !== "POST") return json({ error: "method" }, 405);
+  const tenantId = new URL(req.url).searchParams.get("t") ?? "";
+  if (!UUID.test(tenantId)) return json({ error: "unknown tenant" }, 404);
   const b = await req.json().catch(() => ({}));
 
   let cfg;
@@ -17,42 +22,51 @@ Deno.serve(async (req) => {
   } catch {
     return json({ error: "unknown tenant" }, 404);
   }
-  if (!cfg.intasend_webhook_challenge || b.challenge !== cfg.intasend_webhook_challenge) {
+  const challenge = typeof b.challenge === "string" ? b.challenge : "";
+  if (!cfg.intasend_webhook_challenge || !timingSafeEqual(challenge, cfg.intasend_webhook_challenge)) {
     return json({ error: "bad challenge" }, 401);
   }
 
-  const invoiceId: string | undefined = b.invoice_id;
-  if (!invoiceId) return json({ ok: true });
+  const invoiceId = typeof b.invoice_id === "string" ? b.invoice_id : "";
+  if (!INTASEND_ID.test(invoiceId)) return json({ ok: true });
 
-  // Re-fetch from IntaSend instead of trusting the body
-  const inv = (await intasendStatus(cfg, invoiceId).catch(() => undefined)) ?? b;
-  const state = String(inv.state ?? b.state).toUpperCase();
-  const apiRef: string = inv.api_ref ?? b.api_ref; // our payment id when we initiated it
-
-  const { data: pay } = apiRef
-    ? await db.from("payments").select("id").eq("id", apiRef).eq("tenant_id", tenantId).maybeSingle()
+  const inv = await intasendStatus(cfg, invoiceId);
+  const apiRef = inv?.api_ref;
+  const { data: pay } = apiRef && UUID.test(apiRef)
+    ? await db.from("payments").select("id,status,checkout_id,expected_amount,amount")
+      .eq("id", apiRef).eq("tenant_id", tenantId).eq("provider", "intasend").maybeSingle()
     : { data: null };
 
-  if (state === "COMPLETE") {
-    if (pay) {
-      await db.rpc("complete_payment", {
-        p_payment: pay.id,
-        p_reference: invoiceId,
-        p_amount: Number(inv.value ?? b.value) || null,
-        p_phone: inv.account ?? b.account ?? null,
-        p_payer: null,
-        p_raw: b,
+  const d = decideIntasend(
+    pay ? { ...pay, expected_amount: pay.expected_amount === null ? null : Number(pay.expected_amount), amount: Number(pay.amount) } : null,
+    invoiceId, inv,
+  );
+
+  switch (d.action) {
+    case "complete": {
+      const { error } = await db.rpc("complete_payment", {
+        p_payment: pay!.id, p_reference: d.reference, p_amount: d.amount, p_phone: d.phone, p_payer: null, p_raw: { webhook: b, verified: inv },
       });
-    } else {
-      // Payment link / unknown api_ref: treat like a direct payment, api_ref may be the account number
-      await db.rpc("ingest_external_payment", {
-        p_tenant: tenantId, p_provider: "intasend", p_reference: invoiceId,
-        p_amount: Number(inv.value ?? b.value), p_phone: inv.account ?? null,
-        p_account_ref: apiRef ?? "", p_payer: null, p_raw: b,
-      });
+      if (error) return json({ error: "retry" }, 500);
+      break;
     }
-  } else if (state === "FAILED" && pay) {
-    await db.rpc("fail_payment", { p_payment: pay.id, p_reason: b.failed_reason ?? "Failed", p_raw: b });
+    case "external": {
+      // payment link / not initiated by us; api_ref may carry an account number
+      const { error } = await db.rpc("ingest_external_payment", {
+        p_tenant: tenantId, p_provider: "intasend", p_reference: d.reference, p_amount: d.amount,
+        p_phone: d.phone, p_account_ref: d.accountRef, p_payer: null, p_raw: { webhook: b, verified: inv },
+      });
+      if (error) return json({ error: "retry" }, 500);
+      break;
+    }
+    case "fail":
+      if (pay) await db.rpc("fail_payment", { p_payment: pay.id, p_reason: d.reason, p_raw: b });
+      break;
+    case "defer":
+      if (!inv) return json({ error: "verification unavailable, retry" }, 503);
+      break;
+    case "ignore":
+      console.warn("intasend ignored", invoiceId, d.reason);
   }
   return json({ ok: true });
 });

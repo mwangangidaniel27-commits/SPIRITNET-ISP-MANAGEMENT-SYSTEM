@@ -1,7 +1,7 @@
 # ===================================================================
 # SpiritNet ISP Billing - MikroTik installer
 # Router : Kasarani POP (snr-demo-01)   ISP: Demo Net
-# Generated 2026-12-01T09:42:06.514Z
+# Generated <timestamp>
 # Requires RouterOS v7.x. Safe to re-run: every object it creates is tagged "SpiritNet"
 # and removed/recreated. Add your LAN/AP ports to the bridges below afterwards.
 # ===================================================================
@@ -59,7 +59,7 @@
   :local base ""
   :if ([:len [/file find name="flash"]] > 0) do={ :set base "flash/" }
   :foreach f in={"login.html";"alogin.html";"status.html";"logout.html";"error.html";"redirect.html";"rlogin.html"} do={
-    /tool fetch url=("https://<project>.supabase.co/functions/v1/router-script?token=<INSTALL_TOKEN>" . "&file=" . $f) dst-path=($base . "spiritnet-portal/" . $f)
+    /tool fetch url=("https://<project>.supabase.co/functions/v1/router-script?token=0123456789<RADIUS_SECRET>23" . "&file=" . $f) dst-path=($base . "spiritnet-portal/" . $f)
   }
   /ip hotspot profile add name="spiritnet" hotspot-address=10.10.0.1 dns-name="demo-net.wifi" html-directory=($base . "spiritnet-portal") login-by=http-pap,cookie,mac-cookie http-cookie-lifetime=1d use-radius=yes radius-accounting=yes radius-interim-update=5m nas-port-type=wireless-802.11
 }

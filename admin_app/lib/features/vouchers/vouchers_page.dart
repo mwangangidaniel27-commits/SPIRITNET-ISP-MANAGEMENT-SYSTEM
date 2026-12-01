@@ -87,15 +87,29 @@ class _VouchersPageState extends State<VouchersPage> {
                 child: ExpansionTile(
                   title: Text('Batch ${b.key} · ${b.value.first['plans']?['name']}'),
                   subtitle: Text('${b.value.where((v) => v['status'] == 'unused').length} unused of ${b.value.length}'),
-                  trailing: IconButton(
-                    tooltip: 'Copy unused codes',
-                    icon: const Icon(Icons.copy),
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(
-                          text: b.value.where((v) => v['status'] == 'unused').map((v) => v['code']).join('\n')));
-                      toast(context, 'Copied');
-                    },
-                  ),
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    IconButton(
+                      tooltip: 'Copy unused codes',
+                      icon: const Icon(Icons.copy),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(
+                            text: b.value.where((v) => v['status'] == 'unused').map((v) => v['code']).join('\n')));
+                        toast(context, 'Copied');
+                      },
+                    ),
+                    if (AppSession.instance.tenant!.isAdmin)
+                      IconButton(
+                        tooltip: 'Void unused codes (lost/stolen batch)',
+                        icon: const Icon(Icons.block),
+                        onPressed: () async {
+                          if (!await confirm(context, 'Void all unused vouchers in batch ${b.key}?', action: 'Void')) return;
+                          if (!context.mounted) return;
+                          await guard(context, () => db.rpc('void_vouchers', params: {'p_tenant': AppSession.instance.tenantId, 'p_batch': b.key}),
+                              success: 'Batch voided');
+                          refresh();
+                        },
+                      ),
+                  ]),
                   children: [
                     Wrap(spacing: 6, runSpacing: 6, children: [
                       for (final v in b.value)

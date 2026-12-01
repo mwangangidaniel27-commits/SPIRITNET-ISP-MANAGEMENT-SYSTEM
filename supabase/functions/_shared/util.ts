@@ -1,4 +1,5 @@
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { ipv4InCidrs, timingSafeEqual } from "./verify.ts";
 
 export const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -38,7 +39,7 @@ export function userClient(req: Request): SupabaseClient {
   });
 }
 
-/** 07XXXXXXXX / +2547XXXXXXXX / 7XXXXXXXX -> 2547XXXXXXXX (also 01XX numbers). */
+/** 07XXXXXXXX / +2547XXXXXXXX / 7XXXXXXXX -> 2547XXXXXXXX (also 01XX numbers); null otherwise. */
 export function normalizePhone(p: string | null | undefined): string | null {
   if (!p) return null;
   const d = p.replace(/\D/g, "");
@@ -66,11 +67,40 @@ export async function sign(value: string): Promise<string> {
 
 export async function verify(value: string, sig: string | null): Promise<boolean> {
   if (!sig) return false;
-  const expected = await sign(value);
-  if (expected.length !== sig.length) return false;
-  let diff = 0;
-  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i);
-  return diff === 0;
+  return timingSafeEqual(await sign(value), sig);
+}
+
+export async function sha256Hex(s: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(d)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function randomHex(bytes = 24): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes))).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Caller IP as seen by Supabase's edge (first x-forwarded-for hop). */
+export function clientIp(req: Request): string {
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) return xff.split(",")[0].trim();
+  return req.headers.get("cf-connecting-ip") ?? req.headers.get("x-real-ip") ?? "unknown";
+}
+
+/** DB-backed fixed-window limiter (shared by all edge instances). Fails closed on DB errors. */
+export async function allow(db: SupabaseClient, key: string, max: number, windowSeconds: number): Promise<boolean> {
+  const { data, error } = await db.rpc("hit_rate_limit", { p_key: key, p_max: max, p_window_seconds: windowSeconds });
+  if (error) {
+    console.error("rate limit error", error.message);
+    return false;
+  }
+  return data === true;
+}
+
+/** Optional source-IP allowlist for provider callbacks (env CSV of CIDRs). Empty = not enforced. */
+export function callerAllowed(req: Request, envName: string): boolean {
+  const list = (Deno.env.get(envName) ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (list.length === 0) return true;
+  return ipv4InCidrs(clientIp(req), list);
 }
 
 export function functionsBase(): string {

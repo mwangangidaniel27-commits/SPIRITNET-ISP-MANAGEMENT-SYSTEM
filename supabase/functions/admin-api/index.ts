@@ -3,7 +3,7 @@
 //   {action:"request_payment", customer_id, phone?, amount}
 //   {action:"install_command", router_id}
 //   {action:"c2b_urls", tenant_id}
-import { adminClient, corsHeaders, functionsBase, json, loadPaymentConfig, normalizePhone, sign, userClient } from "../_shared/util.ts";
+import { adminClient, corsHeaders, functionsBase, json, loadPaymentConfig, normalizePhone, randomHex, sign, userClient } from "../_shared/util.ts";
 import { registerC2B } from "../_shared/daraja.ts";
 import { startPayment } from "../_shared/payments.ts";
 
@@ -41,24 +41,32 @@ Deno.serve(async (req) => {
         return json(r, r.ok ? 200 : 400);
       }
       case "request_payment": {
-        const { data: c } = await db.from("customers").select("id,tenant_id,phone,account_no").eq("id", body.customer_id).single();
+        const amount = Number(body.amount);
+        if (!Number.isFinite(amount) || amount < 1 || amount > 150000) return json({ error: "Invalid amount" }, 400);
+        const { data: c } = await db.from("customers").select("id,tenant_id,phone,account_no").eq("id", body.customer_id).maybeSingle();
         if (!c || !(await can(c.tenant_id, ["owner", "admin", "finance", "support"]))) return json({ error: "Forbidden" }, 403);
         const phone = normalizePhone(body.phone ?? c.phone);
         if (!phone) return json({ error: "Customer has no valid phone" }, 400);
         const out = await startPayment(db, {
-          tenantId: c.tenant_id, amount: Number(body.amount), phone, method: "mpesa",
+          tenantId: c.tenant_id, amount, phone, method: "mpesa",
           intent: { kind: "account", customer_id: c.id }, accountRef: c.account_no,
           description: "Internet", createdBy: user.id,
         });
-        return json(out);
+        return json({ payment_id: out.payment_id });
       }
       case "install_command": {
-        const { data: r } = await db.from("routers").select("id,tenant_id,install_token").eq("id", body.router_id).single();
+        const { data: r } = await db.from("routers").select("id,tenant_id").eq("id", body.router_id).maybeSingle();
         if (!r || !(await can(r.tenant_id, ["owner", "admin"]))) return json({ error: "Forbidden" }, 403);
-        const url = `${functionsBase()}/router-script?token=${r.install_token}`;
+        // fresh single-purpose token, valid 24h; any previously shown command stops working
+        const token = randomHex(18);
+        const expires = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+        const { error: upErr } = await db.from("routers").update({ install_token: token, install_token_expires_at: expires }).eq("id", r.id);
+        if (upErr) throw upErr;
+        const url = `${functionsBase()}/router-script?token=${token}`;
         return json({
           url,
           command: `/tool fetch url="${url}" dst-path=spiritnet.rsc; :delay 3s; /import file-name=spiritnet.rsc`,
+          expires_at: expires,
         });
       }
       default:

@@ -21,7 +21,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
     final c = await db.from('customers').select().eq('id', widget.customerId).single();
     final accs = await db
         .from('service_accounts')
-        .select('id,service,username,password,status,expires_at,auto_renew,static_ip,plans(id,name,price)')
+        .select('id,service,username,status,expires_at,auto_renew,static_ip,plans(id,name,price)')
         .eq('customer_id', widget.customerId)
         .order('created_at');
     final pays = await db
@@ -30,7 +30,13 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
         .eq('customer_id', widget.customerId)
         .order('created_at', ascending: false)
         .limit(50);
-    return {'c': c, 'accs': accs, 'pays': pays};
+    final ledger = await db
+        .from('wallet_transactions')
+        .select('amount,balance_after,kind,note,created_at')
+        .eq('customer_id', widget.customerId)
+        .order('created_at', ascending: false)
+        .limit(50);
+    return {'c': c, 'accs': accs, 'pays': pays, 'ledger': ledger};
   }
 
   Future<void> refresh() async => setState(() => data = load());
@@ -129,12 +135,27 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
     refresh();
   }
 
-  Future<void> setStatus(Map a, String status) async {
+  Future<void> setStatus(Map a, String action) async {
     await guard(context, () async {
-      await db.from('service_accounts').update({'status': status}).eq('id', a['id']);
-      if (status == 'suspended') await db.rpc('kick_account', params: {'p_account': a['id']});
-    }, success: status == 'suspended' ? 'Suspended and disconnected' : 'Account updated');
+      await db.rpc('set_account_status', params: {'p_account': a['id'], 'p_action': action});
+    }, success: action == 'suspend' ? 'Suspended and disconnected' : 'Account resumed');
     refresh();
+  }
+
+  Future<void> showPassword(Map a, {required bool reset}) async {
+    String? pw;
+    final ok = await guard(context, () async {
+      pw = await db.rpc(reset ? 'reset_account_password' : 'reveal_account_password', params: {'p_account': a['id']}) as String;
+    });
+    if (!ok || !mounted) return;
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(reset ? 'New password for ${a['username']}' : 'Password for ${a['username']}'),
+        content: SelectableText(pw ?? '', style: const TextStyle(fontFamily: 'monospace', fontSize: 20)),
+        actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done'))],
+      ),
+    );
   }
 
   @override
@@ -148,6 +169,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
           final c = d['c'] as Map<String, dynamic>;
           final accs = (d['accs'] as List).cast<Map>();
           final pays = (d['pays'] as List).cast<Map>();
+          final ledger = (d['ledger'] as List).cast<Map>();
           final t = Theme.of(context).textTheme;
           return ListView(padding: const EdgeInsets.all(16), children: [
             Card(
@@ -175,30 +197,30 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
                 child: ListTile(
                   leading: Icon(a['service'] == 'pppoe' ? Icons.home_work_outlined : Icons.wifi),
                   title: Text('${a['username']}  ·  ${a['plans']?['name'] ?? '—'}'),
-                  subtitle: SelectableText('Password: ${a['password']}\nExpires: ${dateTime(a['expires_at'])}'
+                  subtitle: SelectableText('Expires: ${dateTime(a['expires_at'])}'
                       '${a['static_ip'] != null ? '\nStatic IP: ${a['static_ip']}' : ''}'),
                   isThreeLine: true,
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                     StatusChip(a['status']),
                     PopupMenuButton<String>(
                       onSelected: (v) async {
-                        if (v == 'kick') {
-                          await guard(context, () => db.rpc('kick_account', params: {'p_account': a['id']}), success: 'Disconnect sent');
-                        } else {
-                          await setStatus(a, v);
+                        switch (v) {
+                          case 'kick':
+                            await guard(context, () => db.rpc('kick_account', params: {'p_account': a['id']}), success: 'Disconnect sent');
+                          case 'reveal':
+                            await showPassword(a, reset: false);
+                          case 'reset':
+                            await showPassword(a, reset: true);
+                          default:
+                            await setStatus(a, v);
                         }
                       },
                       itemBuilder: (_) => [
                         const PopupMenuItem(value: 'kick', child: Text('Disconnect session')),
-                        if (a['status'] != 'suspended') const PopupMenuItem(value: 'suspended', child: Text('Suspend')),
-                        if (a['status'] == 'suspended')
-                          PopupMenuItem(
-                            // resume remaining paid time if any, otherwise wait for the next payment
-                            value: a['expires_at'] != null && DateTime.parse('${a['expires_at']}').isAfter(DateTime.now())
-                                ? 'active'
-                                : 'expired',
-                            child: const Text('Unsuspend'),
-                          ),
+                        if (AppSession.instance.tenant!.isAdmin) const PopupMenuItem(value: 'reveal', child: Text('Show password')),
+                        const PopupMenuItem(value: 'reset', child: Text('Reset password')),
+                        if (a['status'] != 'suspended') const PopupMenuItem(value: 'suspend', child: Text('Suspend')),
+                        if (a['status'] == 'suspended') const PopupMenuItem(value: 'resume', child: Text('Unsuspend')),
                       ],
                     ),
                   ]),
@@ -213,6 +235,17 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
                 title: Text('${kes(p['amount'])}  ·  ${p['provider']}'),
                 subtitle: Text('${p['reference'] ?? ''}  ${dateTime(p['created_at'])}'),
                 trailing: StatusChip(p['status']),
+              ),
+            const SizedBox(height: 16),
+            Text('Wallet history', style: t.titleMedium),
+            if (ledger.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('No wallet movements yet.')),
+            for (final w in ledger)
+              ListTile(
+                dense: true,
+                leading: Icon((num.tryParse('${w['amount']}') ?? 0) >= 0 ? Icons.add_circle_outline : Icons.remove_circle_outline),
+                title: Text('${kes(w['amount'])}  ·  ${w['kind']}${w['note'] != null ? '  ·  ${w['note']}' : ''}'),
+                subtitle: Text(dateTime(w['created_at'])),
+                trailing: Text('Bal ${kes(w['balance_after'])}'),
               ),
           ]);
         },

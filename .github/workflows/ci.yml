@@ -3,6 +3,7 @@ on: [push, pull_request]
 
 jobs:
   database:
+    name: Billing, security & concurrency tests (SQL)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -10,18 +11,13 @@ jobs:
         env: { POSTGRES_PASSWORD: postgres }
         ports: ["5432:5432"]
         options: --health-cmd pg_isready --health-interval 5s --health-retries 10
-    env: { PGHOST: localhost, PGUSER: postgres, PGPASSWORD: postgres, PGDATABASE: postgres }
+    env: { PGHOST: localhost, PGUSER: postgres, PGPASSWORD: postgres }
     steps:
       - uses: actions/checkout@v4
-      - name: Apply migrations (with Supabase auth stubs) and run billing tests
-        run: |
-          psql -v ON_ERROR_STOP=1 -f supabase/tests/supabase_stubs.sql
-          for f in supabase/migrations/*.sql; do
-            case "$f" in *_cron.sql) echo "skip $f (pg_cron)";; *) psql -v ON_ERROR_STOP=1 -f "$f";; esac
-          done
-          psql -v ON_ERROR_STOP=1 -f supabase/tests/billing_smoke_test.sql
+      - run: bash supabase/tests/run.sh
 
   edge-functions:
+    name: Edge functions (type check + payment verification tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,15 +25,27 @@ jobs:
         with: { deno-version: v2.x }
       - run: deno check supabase/functions/*/index.ts
       - run: deno test --allow-write supabase/functions/
+      - name: Example installer must be committed and up to date
+        run: git diff --exit-code -- mikrotik/spiritnet-install.example.rsc
 
-  radius-agent:
+  radius:
+    name: RADIUS agent + live FreeRADIUS integration
     runs-on: ubuntu-latest
-    defaults: { run: { working-directory: radius/agent } }
+    services:
+      postgres:
+        image: postgres:15
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env: { PGHOST: localhost, PGUSER: postgres, PGPASSWORD: postgres }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - run: sudo apt-get update && sudo apt-get install -y freeradius freeradius-postgresql postgresql-client
       - run: npm install && npm test
+        working-directory: radius/agent
+      - run: sudo -E env "PATH=$PATH" bash radius/agent/test/run_live.sh
 
   admin-app:
     runs-on: ubuntu-latest

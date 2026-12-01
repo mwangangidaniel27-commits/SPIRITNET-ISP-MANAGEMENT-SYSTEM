@@ -1,0 +1,17 @@
+# Resolves a router (RADIUS client) from radius.nas on its first packet, so routers added
+# in the app work immediately: no FreeRADIUS restart, no Docker socket for the agent.
+# A source IP with no router row is simply not a client (its packets are dropped).
+server dynamic_clients {
+	authorize {
+		if ("%{sql:SELECT count(*) FROM radius.nas WHERE nasname = '%{Packet-Src-IP-Address}'}" == 1) {
+			update control {
+				&FreeRADIUS-Client-IP-Address = "%{Packet-Src-IP-Address}"
+				&FreeRADIUS-Client-Require-MA = no
+				&FreeRADIUS-Client-Secret = "%{sql:SELECT secret FROM radius.nas WHERE nasname = '%{Packet-Src-IP-Address}'}"
+				&FreeRADIUS-Client-Shortname = "%{sql:SELECT shortname FROM radius.nas WHERE nasname = '%{Packet-Src-IP-Address}'}"
+				&FreeRADIUS-Client-NAS-Type = "other"
+			}
+			ok
+		}
+	}
+}

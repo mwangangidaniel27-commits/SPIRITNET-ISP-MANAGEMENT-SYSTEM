@@ -10,9 +10,11 @@ services:
     command: ["freeradius", "-f", "-l", "stdout"]   # add "-X" for verbose debugging
     environment:
       DB_CONNINFO: ${DB_CONNINFO}
+      LOCAL_TEST_SECRET: ${LOCAL_TEST_SECRET:?set a random LOCAL_TEST_SECRET in .env}
     volumes:
       - ./freeradius/mods-enabled/sql:/etc/raddb/mods-enabled/sql:ro
       - ./freeradius/sites-enabled/default:/etc/raddb/sites-enabled/default:ro
+      - ./freeradius/sites-enabled/dynamic-clients:/etc/raddb/sites-enabled/dynamic-clients:ro
       - ./freeradius/clients.conf:/etc/raddb/clients.conf:ro
       - ./freeradius/sql/queries.conf:/etc/raddb/spiritnet/queries.conf:ro
 
@@ -20,10 +22,9 @@ services:
     build: ./agent
     network_mode: host
     restart: unless-stopped
-    cap_add: [NET_ADMIN]       # to add/remove WireGuard peers on wg0
-    volumes:
-      # lets the agent restart FreeRADIUS when a router is added (FreeRADIUS reads routers only at startup)
-      - /var/run/docker.sock:/var/run/docker.sock
+    cap_add: [NET_ADMIN]       # only to add/remove WireGuard peers on wg0 (no Docker socket, not privileged)
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
     environment:
       DATABASE_URL: ${DATABASE_URL}
       WG_INTERFACE: wg0

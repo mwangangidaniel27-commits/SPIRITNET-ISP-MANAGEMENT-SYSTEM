@@ -78,7 +78,8 @@ class _RoutersPageState extends State<RoutersPage> {
             Text('Hotspot: ${r['hotspot_interface']} (${r['hotspot_network']})   PPPoE: ${r['pppoe_interface']} (${r['pppoe_network']})',
                 style: const TextStyle(fontSize: 12)),
             const SizedBox(height: 6),
-            const Text('The install link contains secrets. Do not share it.', style: TextStyle(fontSize: 12, color: Colors.red)),
+            const Text('The install link contains secrets and expires in 24 hours. Opening this dialog again issues a new link '
+                'and cancels the old one. Do not share it.', style: TextStyle(fontSize: 12, color: Colors.red)),
           ]),
         ),
         actions: [

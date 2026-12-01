@@ -70,6 +70,8 @@ Phone ─wifi─► MikroTik ──(WireGuard tunnel)──► FreeRADIUS ──
 9. Create `supabase/functions/.env` from `.env.example`:
    ```
    CALLBACK_SECRET=<output of: openssl rand -hex 32>
+   # optional but recommended in production: Safaricom's callback source ranges (ask Safaricom API support)
+   # DARAJA_CALLBACK_CIDRS=x.x.x.x/24,y.y.y.y/24
    RADIUS_PUBLIC_HOST=<filled in at step 19>
    WG_SERVER_PUBLIC_KEY=<filled in at step 19>
    WG_SERVER_PORT=51820
@@ -124,6 +126,7 @@ Bridged adapters give both VMs a LAN address and internet access, and let the CH
     ```bash
     cp .env.example .env && nano .env
     # use the *Session pooler* host from step 6, user spiritnet_radius.<ref>, password from step 8
+    # LOCAL_TEST_SECRET: any random string (openssl rand -hex 16)
     sudo docker compose up -d --build
     sudo docker compose logs -f     # look for "Ready to process requests" and "radius-agent started"
     ```
@@ -151,12 +154,12 @@ Bridged adapters give both VMs a LAN address and internet access, and let the CH
     /ping 1.1.1.1 count=3
     /ping 192.168.1.50 count=3
     ```
-24. In the admin app go to **Routers → Add router** (keep the interfaces `bridge-hotspot` / `bridge-pppoe`), tap the router and copy the command. Paste it into the CHR terminal. It ends with `SpiritNet install finished`.
+24. In the admin app go to **Routers → Add router** (keep the interfaces `bridge-hotspot` / `bridge-pppoe`), tap the router and copy the command. Paste it into the CHR terminal. It ends with `SpiritNet install finished`. The link is valid for 24 hours; opening the dialog again issues a new one and cancels the old.
 25. Verify:
     - CHR: `/interface wireguard peers print` should show `last-handshake` a few seconds ago.
     - CHR: `/ping 10.255.0.1` should reply.
     - RADIUS VM: `sudo wg show` should list the peer `10.255.0.2/32`.
-    - Agent logs should show `wg peer added` followed by `freeradius restarted`.
+    - Agent logs should show `wg peer added`. FreeRADIUS picks the router up on its first packet (dynamic clients); no restart is needed.
     - Optional, to see RADIUS conversations on the router: `/system logging add topics=radius,debug`, then `/log print follow`.
 
 ### Test the hotspot
@@ -227,6 +230,6 @@ In the IntaSend dashboard, complete KYC and copy the publishable and secret keys
 | Portal says "Cannot reach payment server" | The walled garden must include `<ref>.supabase.co`. Re-run the install command after changing the ISP's IntaSend settings. |
 | Login rejected | Run query 4 in `lab_helpers.sql`. Empty means the account is unpaid or expired, or `nasname` isn't the router's tunnel IP. |
 | WireGuard handshake never happens | `RADIUS_PUBLIC_HOST` is wrong, UDP 51820 is blocked, or the RADIUS VM IP changed. |
-| Router added but its logins are ignored | Agent logs should show `freeradius restarted`. If you set `RESTART_FREERADIUS=false`, run `docker compose restart freeradius`. |
+| Router added but its logins are ignored | Check `radius.nas` has the router's tunnel IP (it is set when the install script is fetched) and the WireGuard handshake is recent. FreeRADIUS caches a router for 10 minutes; `docker compose restart freeradius` forces a reload. |
 | STK prompt never arrives (production) | Wrong HO/Store vs Till number, or the passkey is for a different shortcode. Check the `pay-callback` logs and Payments → failure reason. |
 | Verbose RADIUS debug | In `docker-compose.yml` change the command to `["freeradius","-X"]`, then run `docker compose up -d` and `docker compose logs -f freeradius`. |

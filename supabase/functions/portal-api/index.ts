@@ -1,35 +1,41 @@
 // Public API used by the MikroTik captive portal and the customer "pay" page.
-// No JWT: callers are anonymous hotspot users. Everything is scoped by tenant slug and
-// only non-sensitive data is returned.
+// No JWT: callers are anonymous. Protections:
+//  - DB-backed rate limits per phone, per caller IP, per tenant and per MAC (shared across instances)
+//  - hotspot credentials are only returned to the holder of the one-time claim token from "buy"
+//  - account payments require the phone registered on the account
 //
 //   GET  ?action=plans&tenant=<slug>
-//   POST {action:"buy", tenant, plan_id, phone, mac?, method?:"mpesa"|"card_bank"}
-//   GET  ?action=status&id=<payment id>
+//   POST {action:"buy", tenant, plan_id, phone, mac?, method?:"mpesa"|"card_bank"}  -> {payment_id, claim_token}
+//   POST {action:"status", id, token}
 //   POST {action:"voucher", tenant, code, mac?}
 //   POST {action:"pay_account", tenant, account_no, phone, amount?}
-import { adminClient, corsHeaders, json, normalizePhone } from "../_shared/util.ts";
-import { PayMethod, startPayment } from "../_shared/payments.ts";
+import { adminClient, allow, clientIp, corsHeaders, json, normalizePhone, sha256Hex } from "../_shared/util.ts";
+import { PayMethod, reconcilePayment, startPayment } from "../_shared/payments.ts";
+import { timingSafeEqual } from "../_shared/verify.ts";
 
 const db = adminClient();
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAC = /^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/;
+const SLUG = /^[a-z0-9-]{3,32}$/;
 
-async function tenantBySlug(slug: string | null) {
-  if (!slug) return null;
+async function tenantBySlug(slug: unknown) {
+  if (typeof slug !== "string" || !SLUG.test(slug.toLowerCase())) return null;
   const { data } = await db.from("portal_tenants").select("*").eq("slug", slug.toLowerCase()).maybeSingle();
   return data;
 }
 
-async function tooManyPending(tenantId: string, phone: string) {
-  const since = new Date(Date.now() - 2 * 60 * 1000).toISOString();
-  const { count } = await db.from("payments").select("id", { count: "exact", head: true })
-    .eq("tenant_id", tenantId).eq("phone", phone).eq("status", "pending").gte("created_at", since);
-  return (count ?? 0) >= 3;
-}
+const tooMany = () => json({ error: "Too many requests. Please wait a minute and try again." }, 429);
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   const url = new URL(req.url);
   const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
-  const action = (body.action ?? url.searchParams.get("action")) as string;
+  const action = String(body.action ?? url.searchParams.get("action") ?? "");
+  const ip = clientIp(req);
+  const mac = typeof body.mac === "string" && MAC.test(body.mac) ? body.mac.toUpperCase() : null;
+
+  // coarse per-IP ceiling (a whole hotspot shares one public IP, so this is generous)
+  if (!(await allow(db, `ip:${ip}`, 240, 60))) return tooMany();
 
   try {
     switch (action) {
@@ -54,44 +60,52 @@ Deno.serve(async (req) => {
         if (!t) return json({ error: "Unknown ISP" }, 404);
         const phone = normalizePhone(body.phone);
         if (!phone) return json({ error: "Enter a valid Safaricom/Airtel number e.g. 0712345678" }, 400);
-        if (await tooManyPending(t.id, phone)) return json({ error: "Please complete the previous request first" }, 429);
+        if (typeof body.plan_id !== "string" || !UUID.test(body.plan_id)) return json({ error: "Package not found" }, 404);
+        if (!(await allow(db, `buy:phone:${phone}`, 3, 120)) || !(await allow(db, `buy:phone-h:${phone}`, 15, 3600)) ||
+            !(await allow(db, `buy:tenant:${t.id}`, 300, 60))) return tooMany();
         const { data: plan } = await db.from("plans").select("id,name,price")
           .eq("id", body.plan_id).eq("tenant_id", t.id).eq("is_active", true).eq("service", "hotspot").maybeSingle();
         if (!plan) return json({ error: "Package not found" }, 404);
+        const method: PayMethod = body.method === "card_bank" ? "card_bank" : "mpesa";
         const out = await startPayment(db, {
-          tenantId: t.id,
-          amount: Number(plan.price),
-          phone,
-          method: (body.method as PayMethod) ?? "mpesa",
-          intent: { kind: "hotspot", plan_id: plan.id, mac: body.mac ?? null },
-          accountRef: "WIFI",
-          description: plan.name,
-          redirectUrl: body.redirect_url,
+          tenantId: t.id, amount: Number(plan.price), phone, method,
+          intent: { kind: "hotspot", plan_id: plan.id, mac },
+          accountRef: "WIFI", description: plan.name,
+          redirectUrl: typeof body.redirect_url === "string" && body.redirect_url.startsWith("http://") ? body.redirect_url : undefined,
         });
         return json(out);
       }
 
       case "status": {
-        const id = url.searchParams.get("id") ?? body.id;
+        const id = String(body.id ?? "");
+        const token = String(body.token ?? "");
+        if (!UUID.test(id) || !/^[a-f0-9]{48}$/.test(token)) return json({ error: "Not found" }, 404);
+        if (!(await allow(db, `status:${id}`, 60, 60))) return tooMany();
+        const { data: p0 } = await db.from("payments").select("status,claim_hash").eq("id", id).maybeSingle();
+        if (!p0 || !p0.claim_hash || !timingSafeEqual(p0.claim_hash, await sha256Hex(token))) return json({ error: "Not found" }, 404);
+        if (p0.status === "pending") await reconcilePayment(db, id).catch((e) => console.warn("reconcile", e.message));
         const { data: p } = await db.from("payments")
-          .select("status,failure_reason,intent,service_account_id,service_accounts(username,password,expires_at)")
-          .eq("id", id).maybeSingle();
+          .select("status,failure_reason,service_account_id,service_accounts(username,password,expires_at)")
+          .eq("id", id).single();
         if (!p) return json({ error: "Not found" }, 404);
         // deno-lint-ignore no-explicit-any
         const acc = (p as any).service_accounts;
         return json({
           status: p.status,
-          reason: p.failure_reason,
-          ...(p.status === "completed" && acc
-            ? { username: acc.username, password: acc.password, expires_at: acc.expires_at }
-            : {}),
+          reason: p.status === "unmatched" ? "Payment received but could not be applied. Contact support." : p.failure_reason,
+          ...(p.status === "completed" && acc ? { username: acc.username, password: acc.password, expires_at: acc.expires_at } : {}),
         });
       }
 
       case "voucher": {
         const t = await tenantBySlug(body.tenant);
         if (!t) return json({ error: "Unknown ISP" }, 404);
-        const { data, error } = await db.rpc("redeem_voucher", { p_tenant: t.id, p_code: String(body.code ?? ""), p_mac: body.mac ?? null });
+        const code = String(body.code ?? "").toUpperCase().replace(/[\s-]/g, "");
+        if (!/^[A-Z0-9]{6,16}$/.test(code)) return json({ ok: false, error: "Invalid voucher" }, 400);
+        // brute-force protection: per device, per IP and per ISP
+        if (!(await allow(db, `vou:mac:${t.id}:${mac ?? ip}`, 5, 600)) || !(await allow(db, `vou:ip:${ip}`, 30, 600)) ||
+            !(await allow(db, `vou:tenant:${t.id}`, 300, 600))) return tooMany();
+        const { data, error } = await db.rpc("redeem_voucher", { p_tenant: t.id, p_code: code, p_mac: mac });
         if (error) throw error;
         return json(data, data?.ok ? 200 : 400);
       }
@@ -100,23 +114,26 @@ Deno.serve(async (req) => {
         const t = await tenantBySlug(body.tenant);
         if (!t) return json({ error: "Unknown ISP" }, 404);
         const phone = normalizePhone(body.phone);
-        if (!phone) return json({ error: "Invalid phone number" }, 400);
-        const { data: c } = await db.from("customers").select("id,account_no,balance")
-          .eq("tenant_id", t.id).ilike("account_no", String(body.account_no ?? "").trim()).maybeSingle();
-        if (!c) return json({ error: "Account not found" }, 404);
+        const accountNo = String(body.account_no ?? "").trim();
+        if (!phone || !/^[A-Za-z0-9-]{2,20}$/.test(accountNo)) return json({ error: "Account not found or phone does not match" }, 404);
+        if (!(await allow(db, `pay:phone:${phone}`, 3, 120)) || !(await allow(db, `pay:acct:${t.id}:${accountNo.toUpperCase()}`, 5, 600))) return tooMany();
+        const { data: c } = await db.from("customers").select("id,account_no,balance,phone")
+          .eq("tenant_id", t.id).ilike("account_no", accountNo).maybeSingle();
+        // identical answer whether the account is missing or the phone is wrong (no enumeration)
+        if (!c || !c.phone || c.phone !== phone) return json({ error: "Account not found or phone does not match" }, 404);
         let amount = Number(body.amount);
         if (!amount) {
-          // default: price of the cheapest due plan minus wallet balance
-          const { data: accs } = await db.from("service_accounts").select("plans(price)").eq("customer_id", c.id);
+          const { data: accs } = await db.from("service_accounts").select("plans(price)").eq("customer_id", c.id).eq("service", "pppoe");
           // deno-lint-ignore no-explicit-any
           const due = (accs ?? []).reduce((s: number, a: any) => s + Number(a.plans?.price ?? 0), 0);
           amount = Math.max(due - Number(c.balance), 1);
         }
+        if (!Number.isFinite(amount) || amount < 1 || amount > 150000) return json({ error: "Invalid amount" }, 400);
         const out = await startPayment(db, {
-          tenantId: t.id, amount, phone, method: (body.method as PayMethod) ?? "mpesa",
+          tenantId: t.id, amount, phone, method: body.method === "card_bank" ? "card_bank" : "mpesa",
           intent: { kind: "account", customer_id: c.id }, accountRef: c.account_no, description: "Internet",
         });
-        return json({ ...out, amount });
+        return json({ payment_id: out.payment_id, checkout_url: (out as { checkout_url?: string }).checkout_url, amount });
       }
 
       default:
@@ -124,6 +141,6 @@ Deno.serve(async (req) => {
     }
   } catch (e) {
     console.error(action, e);
-    return json({ error: (e as Error).message ?? "Server error" }, 500);
+    return json({ error: "Payment service unavailable, please try again" }, 500);
   }
 });

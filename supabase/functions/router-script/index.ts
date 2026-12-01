@@ -27,11 +27,16 @@ Deno.serve(async (req) => {
   const file = url.searchParams.get("file");
   if (!/^[a-f0-9]{36}$/.test(token)) return text("# invalid token", "text/plain", 400);
 
-  const { data: r } = await db.from("routers").select("*, tenants(name,slug,support_phone,brand_color)")
+  const { data: r } = await db.from("routers").select("*, tenants(name,slug,support_phone,brand_color,is_active)")
     .eq("install_token", token).maybeSingle();
-  if (!r) return text("# unknown router", "text/plain", 404);
+  // same answer for unknown and expired tokens; tokens are re-issued (24h) each time an admin opens the command
+  if (!r || !r.install_token_expires_at || Date.parse(r.install_token_expires_at) < Date.now() || !r.tenants?.is_active) {
+    return text("# install link expired - open the router in the SpiritNet app to get a new command", "text/plain", 404);
+  }
   // deno-lint-ignore no-explicit-any
   const t = (r as any).tenants;
+  const FILES = ["login.html", "alogin.html", "status.html", "logout.html", "error.html", "redirect.html", "rlogin.html"];
+  if (file && !FILES.includes(file)) return text("not found", "text/plain", 404);
 
   if (file) {
     const files = portalFiles({

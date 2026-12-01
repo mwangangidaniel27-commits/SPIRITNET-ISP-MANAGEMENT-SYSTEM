@@ -3,6 +3,7 @@
 // NOTE: Safaricom rejects C2B callback URLs that contain words like "mpesa", "safaricom", "sql", "exec",
 // which is why our function routes are named pay-callback / pay-confirm.
 import { PaymentConfig } from "./util.ts";
+import type { StkQueryResult } from "./verify.ts";
 
 const BASE = { sandbox: "https://sandbox.safaricom.co.ke", production: "https://api.safaricom.co.ke" };
 
@@ -65,20 +66,30 @@ export async function stkPush(cfg: PaymentConfig, r: StkRequest) {
   return { checkoutRequestId: out.CheckoutRequestID as string, merchantRequestId: out.MerchantRequestID as string };
 }
 
-/** Query a pending STK request (used to double-check callbacks / recover lost ones). */
-export async function stkQuery(cfg: PaymentConfig, checkoutRequestId: string) {
-  const ts = darajaTimestamp();
-  const res = await fetch(`${BASE[cfg.daraja_env]}/mpesa/stkpushquery/v1/query`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${await darajaToken(cfg)}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      BusinessShortCode: cfg.shortcode,
-      Password: btoa(`${cfg.shortcode}${cfg.passkey}${ts}`),
-      Timestamp: ts,
-      CheckoutRequestID: checkoutRequestId,
-    }),
-  });
-  return await res.json();
+/** Query a pending STK request. Returns null when Safaricom could not be reached or gave no verdict
+ *  (callers must then NOT complete the payment). */
+export async function stkQuery(cfg: PaymentConfig, checkoutRequestId: string): Promise<StkQueryResult> {
+  try {
+    const ts = darajaTimestamp();
+    const res = await fetch(`${BASE[cfg.daraja_env]}/mpesa/stkpushquery/v1/query`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${await darajaToken(cfg)}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        BusinessShortCode: cfg.shortcode,
+        Password: btoa(`${cfg.shortcode}${cfg.passkey}${ts}`),
+        Timestamp: ts,
+        CheckoutRequestID: checkoutRequestId,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const out = await res.json().catch(() => ({}));
+    // "The transaction is being processed" comes back as an errorCode: no verdict yet
+    if (out?.ResultCode === undefined || out?.ResultCode === null) return { resultCode: null };
+    return { resultCode: String(out.ResultCode) };
+  } catch (e) {
+    console.warn("stk query failed", (e as Error).message);
+    return null;
+  }
 }
 
 /** Register C2B confirmation/validation URLs so direct Paybill/Till payments reach us. */

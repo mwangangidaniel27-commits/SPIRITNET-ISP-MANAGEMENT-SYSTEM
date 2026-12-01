@@ -41,6 +41,11 @@ class _CustomersPageState extends State<CustomersPage> {
         },
         optional: {'account_no', 'location'});
     if (v == null || !mounted) return;
+    final phone = _normalize(v['phone']!);
+    if (phone == null) {
+      toast(context, 'Enter a valid Kenyan mobile number (07XX / 01XX)', error: true);
+      return;
+    }
     await guard(context, () async {
       final count = await db.from('customers').count().eq('tenant_id', AppSession.instance.tenantId);
       final prefix = AppSession.instance.tenant!.slug.replaceAll('-', '').toUpperCase();
@@ -50,7 +55,7 @@ class _CustomersPageState extends State<CustomersPage> {
       await db.from('customers').insert({
         'tenant_id': AppSession.instance.tenantId,
         'full_name': v['full_name'],
-        'phone': _normalize(v['phone']!),
+        'phone': phone,
         'account_no': acc,
         'location': v['location'],
       });
@@ -118,5 +123,5 @@ String? _normalize(String p) {
   if (RegExp(r'^254[17]\d{8}$').hasMatch(d)) return d;
   if (RegExp(r'^0[17]\d{8}$').hasMatch(d)) return '254${d.substring(1)}';
   if (RegExp(r'^[17]\d{8}$').hasMatch(d)) return '254$d';
-  return d.isEmpty ? null : d;
+  return null;
 }

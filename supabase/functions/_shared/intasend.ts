@@ -2,6 +2,7 @@
 // (b) card + bank (PesaLink) payments through hosted checkout.
 // Docs: https://developers.intasend.com  — verify endpoints against current docs before go-live.
 import { PaymentConfig } from "./util.ts";
+import type { IntasendInvoice } from "./verify.ts";
 
 const BASE = { sandbox: "https://sandbox.intasend.com", live: "https://payment.intasend.com" };
 
@@ -44,15 +45,19 @@ export async function intasendCheckout(
   return { url: out.url as string, checkoutId: out.id as string };
 }
 
-/** Server-side status check: never trust a webhook body alone. */
-export async function intasendStatus(cfg: PaymentConfig, invoiceId: string) {
-  const res = await fetch(`${BASE[cfg.intasend_env]}/api/v1/payment/status/`, {
-    method: "POST",
-    headers: headers(cfg),
-    body: JSON.stringify({ invoice_id: invoiceId }),
-  });
-  const out = await res.json().catch(() => ({}));
-  return out?.invoice as
-    | { invoice_id: string; state: string; value: string; account: string; api_ref: string; mpesa_reference?: string; provider?: string }
-    | undefined;
+/** Server-side status check: never trust a webhook body alone. Undefined = could not verify. */
+export async function intasendStatus(cfg: PaymentConfig, invoiceId: string): Promise<IntasendInvoice | undefined> {
+  try {
+    const res = await fetch(`${BASE[cfg.intasend_env]}/api/v1/payment/status/`, {
+      method: "POST",
+      headers: headers(cfg),
+      body: JSON.stringify({ invoice_id: invoiceId }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return undefined;
+    const out = await res.json().catch(() => ({}));
+    return out?.invoice?.invoice_id ? (out.invoice as IntasendInvoice) : undefined;
+  } catch {
+    return undefined;
+  }
 }

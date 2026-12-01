@@ -34,8 +34,10 @@ sql {
 		idle_timeout = 60
 	}
 
-	# routers are loaded from the radius.nas view (tunnel IP + secret)
-	read_clients = yes
+	# Routers are NOT loaded at startup. They are resolved on first packet by the
+	# dynamic_clients virtual server (sites-enabled/dynamic-clients), so new routers work
+	# immediately without restarting FreeRADIUS.
+	read_clients = no
 	client_table = "radius.nas"
 
 	group_attribute = "SQL-Group"

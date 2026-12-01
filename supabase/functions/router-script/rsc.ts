@@ -36,9 +36,27 @@ export function netInfo(cidr: string) {
   return { network: toIp(base), gw: toIp(base + 1), prefix, first: toIp(base + 10), last: toIp(base + size - 2) };
 }
 
-const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+// RouterOS string literal: escape \ " and $ (otherwise "$var" / "$[cmd]" would be expanded)
+export const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/[\r\n]/g, " ")}"`;
+// text placed in # comments must not contain line breaks (would start a new command)
+const c = (s: string) => s.replace(/[^\x20-\x7E]/g, " ").slice(0, 80);
+const SAFE_IFACE = /^[A-Za-z0-9._-]{1,32}$/;
+const SAFE_IP = /^\d{1,3}(\.\d{1,3}){3}$/;
+const SAFE_HOST = /^[A-Za-z0-9.-]{1,253}$/;
+const WG_KEY = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$/;
+const SAFE_SLUG = /^[a-z0-9-]{3,32}$/;
 
 export function buildInstallScript(r: RouterInfo, s: ServerInfo): string {
+  // defence in depth: the DB already enforces these, refuse to emit a script if anything is off
+  const bad = (cond: boolean, what: string) => { if (cond) throw new Error(`refusing to generate script: invalid ${what}`); };
+  bad(!SAFE_IFACE.test(r.hotspotInterface) || !SAFE_IFACE.test(r.pppoeInterface), "interface name");
+  bad(!SAFE_IP.test(r.tunnelIp) || !r.tunnelIp.startsWith("10.255."), "tunnel ip");
+  bad(!WG_KEY.test(r.wgPrivateKey) || !WG_KEY.test(s.wgPublicKey), "wireguard key");
+  bad(!/^[A-Za-z0-9]{16,64}$/.test(r.radiusSecret), "radius secret");
+  bad(!SAFE_HOST.test(s.wgEndpoint) || !Number.isInteger(s.wgPort), "server endpoint");
+  bad(!SAFE_SLUG.test(r.tenantSlug), "tenant slug");
+  bad(!/^[a-z0-9-]{3,63}$/.test(r.identity), "identity");
+  bad(s.walledGarden.some((h) => !/^[A-Za-z0-9.*-]{1,253}$/.test(h)), "walled garden host");
   const hs = netInfo(r.hotspotNetwork);
   const pp = netInfo(r.pppoeNetwork);
   const L: string[] = [];
@@ -47,7 +65,7 @@ export function buildInstallScript(r: RouterInfo, s: ServerInfo): string {
   add(
     `# ===================================================================`,
     `# SpiritNet ISP Billing - MikroTik installer`,
-    `# Router : ${r.name} (${r.identity})   ISP: ${r.tenantName}`,
+    `# Router : ${c(r.name)} (${r.identity})   ISP: ${c(r.tenantName)}`,
     `# Generated ${new Date().toISOString()}`,
     `# Requires RouterOS v7.x. Safe to re-run: every object it creates is tagged "SpiritNet"`,
     `# and removed/recreated. Add your LAN/AP ports to the bridges below afterwards.`,
@@ -85,7 +103,7 @@ export function buildInstallScript(r: RouterInfo, s: ServerInfo): string {
   if (r.enablePppoe) {
     add(
       ``,
-      `# --- PPPoE server (${r.pppoeNetwork}) ---`,
+      `# --- PPPoE server (${pp.network}/${pp.prefix}) ---`,
       `/ip firewall nat add chain=srcnat src-address=${pp.network}/${pp.prefix} action=masquerade comment="SpiritNet"`,
       `/interface pppoe-server server remove [find service-name="spiritnet"]`,
       `/ppp profile remove [find name="spiritnet"]`,
@@ -100,7 +118,7 @@ export function buildInstallScript(r: RouterInfo, s: ServerInfo): string {
   if (r.enableHotspot) {
     add(
       ``,
-      `# --- Hotspot (${r.hotspotNetwork}) ---`,
+      `# --- Hotspot (${hs.network}/${hs.prefix}) ---`,
       `/ip firewall nat add chain=srcnat src-address=${hs.network}/${hs.prefix} action=masquerade comment="SpiritNet"`,
       `/ip hotspot remove [find name="spiritnet"]`,
       `/ip hotspot profile remove [find name="spiritnet"]`,

@@ -4,6 +4,13 @@
 
 export type PortalConfig = { api: string; tenant: string; ispName: string; color: string; support: string };
 
+/** HTML-escape, and neutralise "$" so MikroTik never treats tenant text as a $(variable). */
+export const h = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;").replace(/\$/g, "&#36;");
+/** JSON for embedding inside <script>: no "</script>", no "$(" */
+export const js = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c").replace(/\$/g, "\\u0024");
+const safeColor = (c: string) => (/^#[0-9A-Fa-f]{6}$/.test(c) ? c : "#0E7C66");
+
 const css = (color: string) => `
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f4f6f5;color:#13201c}
 header{background:${color};color:#fff;padding:18px 16px 26px;text-align:center}
@@ -25,10 +32,11 @@ button.go:disabled{opacity:.5}
 .tabs button.on{background:${color};color:#fff}
 footer{text-align:center;font-size:12px;color:#7b8a85;margin:16px}`;
 
-export function loginHtml(c: PortalConfig): string {
+export function loginHtml(c0: PortalConfig): string {
+  const c = { ...c0, color: safeColor(c0.color) };
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${c.ispName} WiFi</title><style>${css(c.color)}</style></head><body>
-<header><h1>${c.ispName}</h1><p>Buy a package with M-Pesa and get online instantly</p></header>
+<title>${h(c.ispName)} WiFi</title><style>${css(c.color)}</style></head><body>
+<header><h1>${h(c.ispName)}</h1><p>Buy a package with M-Pesa and get online instantly</p></header>
 <main>
 $(if error)<div class="card"><div class="msg err" style="display:block">$(error)</div></div>$(endif)
 <div class="card">
@@ -48,15 +56,16 @@ $(if error)<div class="card"><div class="msg err" style="display:block">$(error)
     <button class="go" onclick="login(document.getElementById('u').value, document.getElementById('p').value)">Login</button>
   </div>
 </div>
-<footer>Help: ${c.support || "contact your provider"} · Powered by SpiritNet</footer>
+<footer>Help: ${h(c.support || "contact your provider")} · Powered by SpiritNet</footer>
 </main>
 <form name="sendin" action="$(link-login-only)" method="post" style="display:none">
   <input type="hidden" name="username"><input type="hidden" name="password">
   <input type="hidden" name="dst" value="$(link-orig)"><input type="hidden" name="popup" value="true">
 </form>
 <script>
-var API="${c.api}",TENANT="${c.tenant}",MAC="$(mac)",sel=null;
+var API=${js(c.api)},TENANT=${js(c.tenant)},MAC="$(mac)",sel=null,CLAIM=null;
 function el(i){return document.getElementById(i)}
+function esc(t){var d=document.createElement("div");d.textContent=String(t);return d.innerHTML}
 function msg(i,t,ok){var m=el(i);m.className="msg "+(ok?"ok":"err");m.textContent=t}
 function tab(t){["buy","vou","log"].forEach(function(x){el(x).style.display=x==t?"block":"none"});
   el("tBuy").className=t=="buy"?"on":"";el("tVou").className=t=="vou"?"on":"";el("tLog").className=t=="log"?"on":""}
@@ -66,11 +75,11 @@ function req(method,q,body){return fetch(API+(q||""),{method:method,headers:{"Co
 req("GET","?action=plans&tenant="+TENANT).then(function(d){
   if(!d.plans){el("plans").textContent=d.error||"Unavailable";return}
   el("plans").innerHTML="";d.plans.forEach(function(p){var b=document.createElement("button");b.className="plan";
-    b.innerHTML="<b>"+p.name+"</b><div class='price'>KES "+Number(p.price).toFixed(0)+"</div><small>"+dur(p.duration_minutes)+" · "+Math.round(p.download_kbps/1024)+" Mbps"+(p.devices>1?" · "+p.devices+" devices":"")+"</small>";
+    b.innerHTML="<b>"+esc(p.name)+"</b><div class='price'>KES "+Number(p.price).toFixed(0)+"</div><small>"+dur(p.duration_minutes)+" · "+Math.round(p.download_kbps/1024)+" Mbps"+(p.devices>1?" · "+p.devices+" devices":"")+"</small>";
     b.onclick=function(){sel=p.id;Array.prototype.forEach.call(document.querySelectorAll(".plan"),function(x){x.classList.remove("sel")});b.classList.add("sel")};
     el("plans").appendChild(b)})
 }).catch(function(){el("plans").textContent="Cannot reach payment server. Check walled garden."});
-function poll(id,n){req("GET","?action=status&id="+id).then(function(s){
+function poll(id,n){req("POST","",{action:"status",id:id,token:CLAIM}).then(function(s){
   if(s.status=="completed"&&s.username){msg("m1","Paid! Your login: "+s.username+" / "+s.password+" — connecting…",1);setTimeout(function(){login(s.username,s.password)},1500)}
   else if(s.status=="failed"||s.status=="unmatched"){msg("m1",s.reason||"Payment not completed");el("pay").disabled=false}
   else if(n>40){msg("m1","Still waiting… if you paid, use the Login tab with the SMS we sent.");el("pay").disabled=false}
@@ -78,7 +87,7 @@ function poll(id,n){req("GET","?action=status&id="+id).then(function(s){
 function buy(){if(!sel)return msg("m1","Choose a package");var ph=el("phone").value;if(!ph)return msg("m1","Enter your phone number");
   el("pay").disabled=true;msg("m1","Sending M-Pesa prompt to your phone… enter your PIN",1);
   req("POST","",{action:"buy",tenant:TENANT,plan_id:sel,phone:ph,mac:MAC}).then(function(r){
-    if(r.payment_id)poll(r.payment_id,0);else{msg("m1",r.error||"Failed");el("pay").disabled=false}})}
+    if(r.payment_id){CLAIM=r.claim_token;poll(r.payment_id,0)}else{msg("m1",r.error||"Failed");el("pay").disabled=false}})}
 function voucher(){req("POST","",{action:"voucher",tenant:TENANT,code:el("code").value,mac:MAC}).then(function(r){
   if(r.ok)login(r.username,r.password);else msg("m2",r.error||"Invalid voucher")})}
 </script></body></html>`;
@@ -86,7 +95,7 @@ function voucher(){req("POST","",{action:"voucher",tenant:TENANT,code:el("code")
 
 const simple = (c: PortalConfig, title: string, body: string, head = "") =>
   `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${head}
-<title>${title}</title><style>${css(c.color)}</style></head><body><header><h1>${c.ispName}</h1></header><main><div class="card">${body}</div></main></body></html>`;
+<title>${title}</title><style>${css(safeColor(c.color))}</style></head><body><header><h1>${h(c.ispName)}</h1></header><main><div class="card">${body}</div></main></body></html>`;
 
 export function portalFiles(c: PortalConfig): Record<string, string> {
   return {
