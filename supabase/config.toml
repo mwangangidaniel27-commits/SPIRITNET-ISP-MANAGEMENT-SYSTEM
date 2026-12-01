@@ -1,0 +1,25 @@
+# Supabase CLI config (supabase start / supabase functions deploy)
+project_id = "spiritnet-billing"
+
+[api]
+schemas = ["public"]
+
+[db]
+major_version = 15
+
+# Public endpoints: called by routers, captive portals and payment providers (no Supabase JWT).
+# Each one authenticates its caller another way (install token, HMAC-signed URL, IntaSend challenge).
+[functions.portal-api]
+verify_jwt = false
+[functions.router-script]
+verify_jwt = false
+[functions.pay-callback]
+verify_jwt = false
+[functions.pay-confirm]
+verify_jwt = false
+[functions.intasend-webhook]
+verify_jwt = false
+
+# Admin-only (requires a signed-in user)
+[functions.admin-api]
+verify_jwt = true

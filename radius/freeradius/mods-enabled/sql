@@ -1,0 +1,44 @@
+# rlm_sql -> Supabase Postgres (connect through the Supavisor SESSION pooler: it is IPv4-reachable;
+# the direct db.<ref>.supabase.co host is IPv6-only without the IPv4 add-on).
+sql {
+	dialect = "postgresql"
+	driver = "rlm_sql_${dialect}"
+
+	postgresql {
+		send_application_name = yes
+	}
+
+	# libpq conninfo, e.g. "host=aws-0-eu-west-1.pooler.supabase.com port=5432 dbname=postgres
+	#   user=spiritnet_radius.<project-ref> password=... sslmode=require"
+	radius_db = $ENV{DB_CONNINFO}
+
+	acct_table1 = "radius.radacct"
+	acct_table2 = "radius.radacct"
+	postauth_table = "radius.radpostauth"
+	authcheck_table = "radius.radcheck"
+	groupcheck_table = "radius.radgroupcheck"
+	authreply_table = "radius.radreply"
+	groupreply_table = "radius.radgroupreply"
+	usergroup_table = "radius.radusergroup"
+
+	delete_stale_sessions = yes
+
+	pool {
+		start = 2
+		min = 2
+		max = 10
+		spare = 3
+		uses = 0
+		retry_delay = 30
+		lifetime = 0
+		idle_timeout = 60
+	}
+
+	# routers are loaded from the radius.nas view (tunnel IP + secret)
+	read_clients = yes
+	client_table = "radius.nas"
+
+	group_attribute = "SQL-Group"
+
+	$INCLUDE ${confdir}/spiritnet/queries.conf
+}

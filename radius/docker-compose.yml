@@ -1,0 +1,26 @@
+# SpiritNet RADIUS node: FreeRADIUS + radius-agent.
+# Runs on any small Linux VPS (1 vCPU / 1 GB is plenty for ~5k subscribers) or on the ISP's own server.
+# Prerequisite: run ./setup-server.sh once (installs WireGuard wg0 = 10.255.0.1/16 + firewall).
+services:
+  freeradius:
+    image: freeradius/freeradius-server:latest-3.2
+    network_mode: host          # routers reach us over wg0; CoA replies need real source IPs
+    restart: unless-stopped
+    command: ["freeradius", "-f", "-l", "stdout"]   # add "-X" for verbose debugging
+    environment:
+      DB_CONNINFO: ${DB_CONNINFO}
+    volumes:
+      - ./freeradius/mods-enabled/sql:/etc/raddb/mods-enabled/sql:ro
+      - ./freeradius/sites-enabled/default:/etc/raddb/sites-enabled/default:ro
+      - ./freeradius/clients.conf:/etc/raddb/clients.conf:ro
+      - ./freeradius/sql/queries.conf:/etc/raddb/spiritnet/queries.conf:ro
+
+  agent:
+    build: ./agent
+    network_mode: host
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]       # to add/remove WireGuard peers on wg0
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      WG_INTERFACE: wg0
+      POLL_MS: "5000"

@@ -1,0 +1,63 @@
+# Minimal SpiritNet virtual server. Listens on all addresses; the host firewall only allows
+# 1812/1813 from the WireGuard interface (see ../setup-server.sh).
+server default {
+	listen {
+		type = auth
+		ipaddr = *
+		port = 1812
+	}
+	listen {
+		type = acct
+		ipaddr = *
+		port = 1813
+	}
+
+	authorize {
+		filter_username
+		preprocess
+		chap
+		mschap
+		sql
+		if (notfound) {
+			reject
+		}
+		pap
+	}
+
+	authenticate {
+		Auth-Type PAP {
+			pap
+		}
+		Auth-Type CHAP {
+			chap
+		}
+		Auth-Type MS-CHAP {
+			mschap
+		}
+		# eap is enabled in the stock image; declared so it instantiates (not used by MikroTik)
+		Auth-Type EAP {
+			eap
+		}
+	}
+
+	preacct {
+		preprocess
+		acct_unique
+	}
+
+	accounting {
+		sql
+	}
+
+	session {
+		sql
+	}
+
+	post-auth {
+		sql
+		Post-Auth-Type REJECT {
+			sql
+			attr_filter.access_reject
+		}
+	}
+}
