@@ -9,6 +9,7 @@
 //   POST {action:"status", id, token}
 //   POST {action:"voucher", tenant, code, mac?}
 //   POST {action:"pay_account", tenant, account_no, phone, amount?}
+//   POST {action:"request_install", tenant, plan_id, name, phone, location}   (PPPoE / home internet lead)
 import { adminClient, allow, clientIp, corsHeaders, json, normalizePhone, sha256Hex } from "../_shared/util.ts";
 import { PayMethod, reconcilePayment, startPayment } from "../_shared/payments.ts";
 import { timingSafeEqual } from "../_shared/verify.ts";
@@ -42,15 +43,21 @@ Deno.serve(async (req) => {
       case "plans": {
         const t = await tenantBySlug(url.searchParams.get("tenant"));
         if (!t) return json({ error: "Unknown ISP" }, 404);
-        const { data: plans } = await db.from("plans")
-          .select("id,name,price,duration_minutes,download_kbps,upload_kbps,data_cap_mb,devices")
+        const cols = "id,name,price,duration_minutes,download_kbps,upload_kbps,data_cap_mb,devices";
+        const { data: plans } = await db.from("plans").select(cols)
           .eq("tenant_id", t.id).eq("service", "hotspot").eq("is_active", true).eq("is_public", true)
-          .order("sort_order");
+          .is("archived_at", null).order("sort_order");
+        // PPPoE packages are not sold instantly (they need an installation + login): shown for
+        // installation requests and bill payment only
+        const { data: homePlans } = await db.from("plans").select(cols)
+          .eq("tenant_id", t.id).eq("service", "pppoe").eq("is_active", true).eq("is_public", true)
+          .is("archived_at", null).order("sort_order");
         const { data: cfg } = await db.from("tenant_payment_configs")
           .select("intasend_publishable_key").eq("tenant_id", t.id).maybeSingle();
         return json({
           isp: { name: t.name, support_phone: t.support_phone, brand_color: t.brand_color },
           plans,
+          home_plans: homePlans ?? [],
           methods: ["mpesa", ...(cfg?.intasend_publishable_key ? ["card_bank"] : [])],
         });
       }
@@ -64,7 +71,8 @@ Deno.serve(async (req) => {
         if (!(await allow(db, `buy:phone:${phone}`, 3, 120)) || !(await allow(db, `buy:phone-h:${phone}`, 15, 3600)) ||
             !(await allow(db, `buy:tenant:${t.id}`, 300, 60))) return tooMany();
         const { data: plan } = await db.from("plans").select("id,name,price")
-          .eq("id", body.plan_id).eq("tenant_id", t.id).eq("is_active", true).eq("service", "hotspot").maybeSingle();
+          .eq("id", body.plan_id).eq("tenant_id", t.id).eq("is_active", true).eq("service", "hotspot")
+          .is("archived_at", null).maybeSingle();
         if (!plan) return json({ error: "Package not found" }, 404);
         const method: PayMethod = body.method === "card_bank" ? "card_bank" : "mpesa";
         const out = await startPayment(db, {
@@ -134,6 +142,37 @@ Deno.serve(async (req) => {
           intent: { kind: "account", customer_id: c.id }, accountRef: c.account_no, description: "Internet",
         });
         return json({ payment_id: out.payment_id, checkout_url: (out as { checkout_url?: string }).checkout_url, amount });
+      }
+
+      case "request_install": {
+        const t = await tenantBySlug(body.tenant);
+        if (!t) return json({ error: "Unknown ISP" }, 404);
+        const phone = normalizePhone(body.phone);
+        const name = String(body.name ?? "").replace(/[\r\n<>"$\\`]/g, " ").trim().slice(0, 80);
+        const location = String(body.location ?? "").replace(/[\r\n<>"$\\`]/g, " ").trim().slice(0, 160);
+        if (!phone) return json({ error: "Enter a valid phone number e.g. 0712345678" }, 400);
+        if (name.length < 2 || location.length < 2) return json({ error: "Enter your name and location" }, 400);
+        if (typeof body.plan_id !== "string" || !UUID.test(body.plan_id)) return json({ error: "Package not found" }, 404);
+        if (!(await allow(db, `install:phone:${phone}`, 2, 3600)) || !(await allow(db, `install:tenant:${t.id}`, 60, 3600))) return tooMany();
+        const { data: plan } = await db.from("plans").select("id,name,price")
+          .eq("id", body.plan_id).eq("tenant_id", t.id).eq("service", "pppoe").eq("is_active", true)
+          .eq("is_public", true).is("archived_at", null).maybeSingle();
+        if (!plan) return json({ error: "Package not found" }, 404);
+        const { data: ticket, error } = await db.from("tickets").insert({
+          tenant_id: t.id, subject: `Installation request: ${plan.name} - ${name}`.slice(0, 200),
+          channel: "portal", priority: "high", contact_phone: phone,
+        }).select("id").single();
+        if (error) throw error;
+        await db.from("ticket_messages").insert({
+          ticket_id: ticket.id, tenant_id: t.id,
+          body: `New home internet request from the WiFi portal.\nName: ${name}\nPhone: ${phone}\nLocation: ${location}\nPackage: ${plan.name} (KES ${plan.price}/month)`,
+        });
+        await db.rpc("queue_sms", {
+          p_tenant: t.id, p_phone: phone,
+          p_message: `Hi ${name.split(" ")[0]}, ${t.name} received your request for ${plan.name} home internet. We will call you shortly to arrange installation.`,
+          p_key: `install:${ticket.id}`,
+        });
+        return json({ ok: true });
       }
 
       default:

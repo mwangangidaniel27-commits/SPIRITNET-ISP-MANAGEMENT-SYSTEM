@@ -1,6 +1,7 @@
 // SpiritNet radius-agent: runs next to FreeRADIUS on the RADIUS node.
 //  1. Sends Disconnect-Requests queued in coa_queue (expired/suspended users) to routers over WireGuard
 //  2. Keeps WireGuard peers in sync with the routers table (new router => new peer, deleted => removed)
+//     and reports each router's latest WireGuard handshake as its heartbeat (router online status)
 //  3. Sends queued SMS via each ISP's Africa's Talking account
 // Least privilege: the DB role can only call radius.agent_* functions (no table access). Jobs are
 // claimed with a lease (FOR UPDATE SKIP LOCKED), so several agents or overlapping ticks never
@@ -25,6 +26,25 @@ export function validPeer(key, ip) {
   const [a, b] = [Number(m[1]), Number(m[2])];
   if (a > 255 || b > 255) return false;
   return !(a === 0 && b <= 1) && !(a === 255 && b === 255); // .0.0 network, .0.1 server, broadcast
+}
+
+/** `wg show <if> latest-handshakes` -> Map(publicKey -> unix seconds); 0 = never. Invalid lines are dropped. */
+export function parseHandshakes(stdout) {
+  const out = new Map();
+  for (const line of String(stdout).split("\n")) {
+    const [key, ts] = line.trim().split(/\s+/);
+    if (WG_KEY.test(key ?? "") && /^\d{1,12}$/.test(ts ?? "")) out.set(key, Number(ts));
+  }
+  return out;
+}
+
+/** Only report handshakes that are new since the last report (keeps DB writes minimal). */
+export function heartbeatsToSend(handshakes, lastSent, known) {
+  const list = [];
+  for (const [key, ts] of handshakes) {
+    if (ts > 0 && known.has(key) && lastSent.get(key) !== ts) list.push({ public_key: key, handshake: ts });
+  }
+  return list;
 }
 
 export function toE164(p) {
@@ -83,7 +103,16 @@ async function syncWireguard() {
       log("wg peer removed", key.slice(0, 8));
     }
   }
+
+  // heartbeat: a router is "online" while its tunnel keeps handshaking (about every 2 minutes)
+  const { stdout: hs } = await run("wg", ["show", WG_IF, "latest-handshakes"]);
+  const beats = heartbeatsToSend(parseHandshakes(hs), lastHeartbeat, want);
+  if (beats.length) {
+    await db().query("select radius.agent_router_heartbeat($1::jsonb)", [JSON.stringify(beats)]);
+    for (const b of beats) lastHeartbeat.set(b.public_key, b.handshake);
+  }
 }
+const lastHeartbeat = new Map();
 
 async function sendSms() {
   const { rows } = await db().query("select * from radius.agent_claim_sms($1, 50)", [WORKER]);

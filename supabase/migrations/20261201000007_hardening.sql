@@ -182,7 +182,7 @@ language plpgsql volatile set search_path = public, extensions as $$
 declare b bytea; out text := ''; alphabet constant text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 begin
   if len not between 6 and 16 then raise exception 'code length must be 6..16'; end if;
-  b := gen_random_bytes(len);
+  b := extensions.gen_random_bytes(len);
   for i in 0 .. len - 1 loop
     out := out || substr(alphabet, 1 + (get_byte(b, i) % 32), 1);  -- 256 % 32 = 0 → unbiased
   end loop;
@@ -193,7 +193,11 @@ create or replace function public.random_digits(len int default 6) returns text
 language plpgsql volatile set search_path = public, extensions as $$
 declare b bytea; out text := ''; v int;
 begin
-  b := gen_random_bytes(len * 4);
+  if len not between 6 and 16 then
+    raise exception 'digit length must be 6..16';
+  end if;
+
+  b := extensions.gen_random_bytes(len * 4);
   for i in 0 .. len - 1 loop
     v := ((get_byte(b, 4*i) << 24) | (get_byte(b, 4*i+1) << 16) | (get_byte(b, 4*i+2) << 8) | get_byte(b, 4*i+3)) & 2147483647;
     out := out || (v % 10)::text;

@@ -135,6 +135,7 @@ export function buildInstallScript(r: RouterInfo, s: ServerInfo): string {
       `{`,
       `  :local base ""`,
       `  :if ([:len [/file find name="flash"]] > 0) do={ :set base "flash/" }`,
+       '  :if ([:len [/file find name=($base . "spiritnet-portal")]] = 0) do={ /file make-directory name=($base . "spiritnet-portal")}',
       `  :foreach f in={"login.html";"alogin.html";"status.html";"logout.html";"error.html";"redirect.html";"rlogin.html"} do={`,
       `    /tool fetch url=(${q(s.portalUrl)} . "&file=" . $f) dst-path=($base . "spiritnet-portal/" . $f)`,
       `  }`,

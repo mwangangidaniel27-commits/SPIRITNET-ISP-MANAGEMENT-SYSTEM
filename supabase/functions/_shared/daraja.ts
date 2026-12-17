@@ -68,26 +68,66 @@ export async function stkPush(cfg: PaymentConfig, r: StkRequest) {
 
 /** Query a pending STK request. Returns null when Safaricom could not be reached or gave no verdict
  *  (callers must then NOT complete the payment). */
+
 export async function stkQuery(cfg: PaymentConfig, checkoutRequestId: string): Promise<StkQueryResult> {
   try {
     const ts = darajaTimestamp();
+    const token = await darajaToken(cfg);
+
     const res = await fetch(`${BASE[cfg.daraja_env]}/mpesa/stkpushquery/v1/query`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${await darajaToken(cfg)}`, "Content-Type": "application/json" },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify({
         BusinessShortCode: cfg.shortcode,
         Password: btoa(`${cfg.shortcode}${cfg.passkey}${ts}`),
         Timestamp: ts,
         CheckoutRequestID: checkoutRequestId,
       }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(15000),
     });
-    const out = await res.json().catch(() => ({}));
-    // "The transaction is being processed" comes back as an errorCode: no verdict yet
-    if (out?.ResultCode === undefined || out?.ResultCode === null) return { resultCode: null };
+
+    const responseText = await res.text();
+    let out: Record<string, unknown> = {};
+
+    try {
+      out = JSON.parse(responseText);
+    } catch {
+      console.error("Daraja STK Query returned non-JSON response", {
+        httpStatus: res.status,
+        response: responseText.slice(0, 1000),
+      });
+      return null;
+    }
+
+    if (!res.ok) {
+      console.error("Daraja STK Query HTTP error", {
+        httpStatus: res.status,
+        response: out,
+      });
+      return null;
+    }
+
+    if (out.ResultCode === undefined || out.ResultCode === null) {
+      console.warn("Daraja STK Query has no transaction verdict", {
+        response: out,
+      });
+      return { resultCode: null };
+    }
+
+    console.log("Daraja STK Query result", {
+      resultCode: String(out.ResultCode),
+      resultDesc: out.ResultDesc,
+    });
+
     return { resultCode: String(out.ResultCode) };
   } catch (e) {
-    console.warn("stk query failed", (e as Error).message);
+    console.error("Daraja STK Query exception", {
+      message: (e as Error).message,
+      name: (e as Error).name,
+    });
     return null;
   }
 }

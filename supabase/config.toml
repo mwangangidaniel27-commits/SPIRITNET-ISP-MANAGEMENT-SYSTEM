@@ -5,7 +5,7 @@ project_id = "spiritnet-billing"
 schemas = ["public"]
 
 [db]
-major_version = 15
+major_version = 17
 
 # Public endpoints: called by routers, captive portals and payment providers (no Supabase JWT).
 # Each one authenticates its caller another way (install token, HMAC-signed URL, IntaSend challenge).

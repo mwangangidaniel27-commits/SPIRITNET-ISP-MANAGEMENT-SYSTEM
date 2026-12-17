@@ -19,7 +19,7 @@ class _CustomersPageState extends State<CustomersPage> {
   Future<List<Map<String, dynamic>>> load() {
     var q = db
         .from('customers')
-        .select('id,account_no,full_name,phone,location,balance,created_at,service_accounts(status,service,expires_at)')
+        .select('id,account_no,full_name,phone,location,balance,created_at,service_accounts!sa_customer_tenant_fk(status,service,expires_at)')
         .eq('tenant_id', AppSession.instance.tenantId);
     if (query.isNotEmpty) {
       final s = query.replaceAll(RegExp(r'[,()%]'), '');

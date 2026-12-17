@@ -28,7 +28,7 @@ button.go{width:100%;margin-top:12px;padding:14px;border:0;border-radius:10px;ba
 button.go:disabled{opacity:.5}
 .msg{padding:10px;border-radius:10px;margin-top:10px;font-size:14px;display:none}
 .msg.err{display:block;background:#fdecea;color:#8a1c12}.msg.ok{display:block;background:#e7f6ef;color:#0b5e3f}
-.tabs{display:flex;gap:6px;margin-bottom:10px}.tabs button{flex:1;padding:10px;border:0;border-radius:10px;background:#e9eeec;font-weight:600}
+.tabs{display:flex;gap:6px;margin-bottom:10px}.tabs button{flex:1;padding:10px 4px;border:0;border-radius:10px;background:#e9eeec;font-weight:600;font-size:13px}
 .tabs button.on{background:${color};color:#fff}
 footer{text-align:center;font-size:12px;color:#7b8a85;margin:16px}`;
 
@@ -40,7 +40,7 @@ export function loginHtml(c0: PortalConfig): string {
 <main>
 $(if error)<div class="card"><div class="msg err" style="display:block">$(error)</div></div>$(endif)
 <div class="card">
-  <div class="tabs"><button id="tBuy" class="on" onclick="tab('buy')">Buy package</button><button id="tVou" onclick="tab('vou')">Voucher</button><button id="tLog" onclick="tab('log')">Login</button></div>
+  <div class="tabs"><button id="tBuy" class="on" onclick="tab('buy')">Buy</button><button id="tVou" onclick="tab('vou')">Voucher</button><button id="tHome" onclick="tab('home')">Home WiFi</button><button id="tLog" onclick="tab('log')">Login</button></div>
   <div id="buy">
     <div class="plans" id="plans">Loading packages…</div>
     <label>M-Pesa phone number</label><input id="phone" type="tel" inputmode="numeric" placeholder="07XX XXX XXX">
@@ -50,6 +50,21 @@ $(if error)<div class="card"><div class="msg err" style="display:block">$(error)
   <div id="vou" style="display:none">
     <label>Voucher code</label><input id="code" autocapitalize="characters" placeholder="e.g. 7KQ9ZXMP">
     <button class="go" onclick="voucher()">Connect</button><div id="m2" class="msg"></div>
+  </div>
+  <div id="home" style="display:none">
+    <p style="margin:0 0 8px;font-size:14px">Fast unlimited internet for your home or business, paid monthly by M-Pesa.</p>
+    <div class="plans" id="hplans"></div>
+    <label>Your name</label><input id="hname" autocomplete="name">
+    <label>Phone number</label><input id="hphone" type="tel" inputmode="numeric" placeholder="07XX XXX XXX">
+    <label>Location / estate / building</label><input id="hloc">
+    <button class="go" id="hreq" onclick="requestInstall()">Request installation</button>
+    <div id="m3" class="msg"></div>
+    <hr style="border:0;border-top:1px solid #e3e8e6;margin:18px 0 6px">
+    <p style="margin:0;font-weight:600">Already connected at home? Pay your bill</p>
+    <label>Account number</label><input id="acct" autocapitalize="characters" placeholder="e.g. DN001">
+    <label>Phone registered on the account</label><input id="aphone" type="tel" inputmode="numeric" placeholder="07XX XXX XXX">
+    <button class="go" id="apay" onclick="payBill()">Pay with M-Pesa</button>
+    <div id="m4" class="msg"></div>
   </div>
   <div id="log" style="display:none">
     <label>Username (phone or voucher)</label><input id="u"><label>Password</label><input id="p" type="password">
@@ -67,8 +82,9 @@ var API=${js(c.api)},TENANT=${js(c.tenant)},MAC="$(mac)",sel=null,CLAIM=null;
 function el(i){return document.getElementById(i)}
 function esc(t){var d=document.createElement("div");d.textContent=String(t);return d.innerHTML}
 function msg(i,t,ok){var m=el(i);m.className="msg "+(ok?"ok":"err");m.textContent=t}
-function tab(t){["buy","vou","log"].forEach(function(x){el(x).style.display=x==t?"block":"none"});
-  el("tBuy").className=t=="buy"?"on":"";el("tVou").className=t=="vou"?"on":"";el("tLog").className=t=="log"?"on":""}
+function tab(t){["buy","vou","home","log"].forEach(function(x){el(x).style.display=x==t?"block":"none"});
+  el("tBuy").className=t=="buy"?"on":"";el("tVou").className=t=="vou"?"on":"";el("tHome").className=t=="home"?"on":"";el("tLog").className=t=="log"?"on":""}
+var hsel=null;
 function dur(m){return m%1440==0?(m/1440)+(m==1440?" day":" days"):m%60==0?(m/60)+(m==60?" hour":" hours"):m+" min"}
 function login(u,p){var f=document.sendin;f.username.value=u;f.password.value=p;f.submit()}
 function req(method,q,body){return fetch(API+(q||""),{method:method,headers:{"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined}).then(function(r){return r.json()})}
@@ -77,7 +93,13 @@ req("GET","?action=plans&tenant="+TENANT).then(function(d){
   el("plans").innerHTML="";d.plans.forEach(function(p){var b=document.createElement("button");b.className="plan";
     b.innerHTML="<b>"+esc(p.name)+"</b><div class='price'>KES "+Number(p.price).toFixed(0)+"</div><small>"+dur(p.duration_minutes)+" · "+Math.round(p.download_kbps/1024)+" Mbps"+(p.devices>1?" · "+p.devices+" devices":"")+"</small>";
     b.onclick=function(){sel=p.id;Array.prototype.forEach.call(document.querySelectorAll(".plan"),function(x){x.classList.remove("sel")});b.classList.add("sel")};
-    el("plans").appendChild(b)})
+    el("plans").appendChild(b)});
+  var hp=d.home_plans||[];
+  if(!hp.length){el("hplans").innerHTML="<small>Ask us about home internet packages.</small>"}
+  hp.forEach(function(p){var b=document.createElement("button");b.className="plan";
+    b.innerHTML="<b>"+esc(p.name)+"</b><div class='price'>KES "+Number(p.price).toFixed(0)+"</div><small>per month · "+Math.round(p.download_kbps/1024)+" Mbps</small>";
+    b.onclick=function(){hsel=p.id;Array.prototype.forEach.call(document.querySelectorAll("#hplans .plan"),function(x){x.classList.remove("sel")});b.classList.add("sel")};
+    el("hplans").appendChild(b)})
 }).catch(function(){el("plans").textContent="Cannot reach payment server. Check walled garden."});
 function poll(id,n){req("POST","",{action:"status",id:id,token:CLAIM}).then(function(s){
   if(s.status=="completed"&&s.username){msg("m1","Paid! Your login: "+s.username+" / "+s.password+" — connecting…",1);setTimeout(function(){login(s.username,s.password)},1500)}
@@ -88,6 +110,16 @@ function buy(){if(!sel)return msg("m1","Choose a package");var ph=el("phone").va
   el("pay").disabled=true;msg("m1","Sending M-Pesa prompt to your phone… enter your PIN",1);
   req("POST","",{action:"buy",tenant:TENANT,plan_id:sel,phone:ph,mac:MAC}).then(function(r){
     if(r.payment_id){CLAIM=r.claim_token;poll(r.payment_id,0)}else{msg("m1",r.error||"Failed");el("pay").disabled=false}})}
+function requestInstall(){if(!hsel)return msg("m3","Choose a package");
+  var n=el("hname").value,ph=el("hphone").value,l=el("hloc").value;if(!n||!ph||!l)return msg("m3","Fill in your name, phone and location");
+  el("hreq").disabled=true;
+  req("POST","",{action:"request_install",tenant:TENANT,plan_id:hsel,name:n,phone:ph,location:l}).then(function(r){
+    el("hreq").disabled=false;if(r.ok)msg("m3","Thank you! We will call you shortly to arrange installation.",1);else msg("m3",r.error||"Failed")})}
+function payBill(){var a=el("acct").value,ph=el("aphone").value;if(!a||!ph)return msg("m4","Enter your account number and phone");
+  el("apay").disabled=true;
+  req("POST","",{action:"pay_account",tenant:TENANT,account_no:a,phone:ph}).then(function(r){el("apay").disabled=false;
+    if(r.payment_id)msg("m4","Check your phone and enter your M-Pesa PIN to pay KES "+Number(r.amount).toFixed(0)+". Your service renews automatically.",1);
+    else msg("m4",r.error||"Failed")})}
 function voucher(){req("POST","",{action:"voucher",tenant:TENANT,code:el("code").value,mac:MAC}).then(function(r){
   if(r.ok)login(r.username,r.password);else msg("m2",r.error||"Invalid voucher")})}
 </script></body></html>`;

@@ -128,7 +128,9 @@ class _RoutersPageState extends State<RoutersPage> {
     );
   }
 
+  // last_seen_at is the router's latest WireGuard handshake (every ~2 min while the tunnel is up)
+  // or its latest login, whichever is newer. Silent for 5 minutes = offline.
   bool _online(Map r) =>
       r['last_seen_at'] != null &&
-      DateTime.now().difference(DateTime.parse('${r['last_seen_at']}')).inMinutes < 15;
+      DateTime.now().difference(DateTime.parse('${r['last_seen_at']}')).inMinutes < 5;
 }

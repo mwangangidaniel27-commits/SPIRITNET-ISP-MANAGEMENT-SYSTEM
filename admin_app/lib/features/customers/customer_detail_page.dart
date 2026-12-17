@@ -21,7 +21,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
     final c = await db.from('customers').select().eq('id', widget.customerId).single();
     final accs = await db
         .from('service_accounts')
-        .select('id,service,username,status,expires_at,auto_renew,static_ip,plans(id,name,price)')
+        .select('id,service,username,status,expires_at,auto_renew,static_ip,plans!sa_plan_tenant_service_fk(id,name,price)')
         .eq('customer_id', widget.customerId)
         .order('created_at');
     final pays = await db
@@ -62,7 +62,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
             width: 400,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               DropdownButtonFormField<String>(
-                value: planId,
+                initialValue: planId,
                 decoration: const InputDecoration(labelText: 'Package', border: OutlineInputBorder()),
                 items: [for (final p in plans) DropdownMenuItem(value: p['id'] as String, child: Text('${p['name']} — ${kes(p['price'])}'))],
                 onChanged: (v) => setD(() => planId = v),

@@ -2,7 +2,7 @@
 -- Every business row carries tenant_id; RLS (see 0003) restricts access to tenant members.
 
 create extension if not exists pgcrypto;
-create extension if not exists citext;
+create extension if not exists citext with schema extensions;
 
 -- ---------------------------------------------------------------------------
 -- Enums
@@ -23,9 +23,9 @@ create type queue_status      as enum ('pending', 'done', 'failed');
 create table tenants (
   id            uuid primary key default gen_random_uuid(),
   name          text not null,
-  slug          citext not null unique check (slug ~ '^[a-z0-9-]{3,32}$'),
+  slug          extensions.citext not null unique check (slug ~ '^[a-z0-9-]{3,32}$'),
   phone         text,
-  email         citext,
+  email         extensions.citext,
   support_phone text,
   brand_color   text default '#0E7C66',
   -- platform subscription (what Spiritbulb charges the ISP)
@@ -81,8 +81,8 @@ create table routers (
   tunnel_ip       inet unique,                          -- WireGuard address, used as RADIUS NAS address
   wg_private_key  text,                                 -- generated server-side, delivered once via install script
   wg_public_key   text,
-  radius_secret   text not null default encode(gen_random_bytes(12), 'hex'),
-  install_token   text not null unique default encode(gen_random_bytes(18), 'hex'),
+ radius_secret   text not null default encode(extensions.gen_random_bytes(12), 'hex'),
+ install_token   text not null unique default encode(extensions.gen_random_bytes(18), 'hex'),
   hotspot_interface text default 'bridge-hotspot',
   pppoe_interface   text default 'bridge-pppoe',
   hotspot_network   cidr default '10.10.0.0/22',
@@ -124,7 +124,7 @@ create table customers (
   account_no  text not null,           -- Paybill "Account Number"
   full_name   text not null,
   phone       text,                    -- normalised 2547XXXXXXXX
-  email       citext,
+  email       extensions.citext,
   location    text,
   notes       text,
   balance     numeric(12,2) not null default 0,  -- wallet credit from over/partial payments

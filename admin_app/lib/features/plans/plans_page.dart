@@ -18,8 +18,30 @@ class _PlansPageState extends State<PlansPage> {
       .from('plans')
       .select()
       .eq('tenant_id', AppSession.instance.tenantId)
+      .isFilter('archived_at', null)
       .order('service')
       .order('sort_order');
+
+  Future<void> remove(Map<String, dynamic> p) async {
+    if (!await confirm(context, 'Delete package "${p['name']}"?\n\n'
+        'If customers, vouchers or payments already use it, it is archived instead: removed from the app '
+        'and the portal, never sold again, and kept for history.', action: 'Delete')) {
+      return;
+    }
+    if (!mounted) return;
+    Map? r;
+    final ok = await guard(context, () async {
+      r = await db.rpc('delete_plan', params: {'p_plan': p['id']}) as Map;
+    });
+    if (!ok || !mounted) return;
+    final subs = (r?['subscribers'] as num?) ?? 0;
+    toast(context, r?['result'] == 'deleted'
+        ? 'Package deleted'
+        : subs > 0 && p['service'] == 'pppoe'
+            ? 'Archived. ${subs.toInt()} subscriber(s) stay on it and keep renewing until you move them.'
+            : 'Archived (it has history, so it was hidden instead of erased)');
+    refresh();
+  }
 
   Future<void> refresh() async => setState(() => data = load());
 
@@ -97,7 +119,7 @@ class _PlansPageState extends State<PlansPage> {
           for (final service in ['hotspot', 'pppoe']) ...[
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(service == 'hotspot' ? 'Hotspot packages (shown on captive portal)' : 'PPPoE packages',
+              child: Text(service == 'hotspot' ? 'Hotspot packages (sold on the captive portal)' : 'PPPoE packages (listed on the portal\'s Home WiFi tab)',
                   style: Theme.of(context).textTheme.titleMedium),
             ),
             for (final p in rows.where((r) => r['service'] == service))
@@ -108,13 +130,20 @@ class _PlansPageState extends State<PlansPage> {
                       '${speed(p['upload_kbps'])} up · ${p['devices']} device(s)'
                       '${p['data_cap_mb'] != null ? ' · ${p['data_cap_mb']} MB cap' : ''}'),
                   trailing: admin
-                      ? Switch(
-                          value: p['is_active'] == true,
-                          onChanged: (on) async {
-                            await guard(context, () => db.from('plans').update({'is_active': on}).eq('id', p['id']));
-                            refresh();
-                          },
-                        )
+                      ? Row(mainAxisSize: MainAxisSize.min, children: [
+                          Switch(
+                            value: p['is_active'] == true,
+                            onChanged: (on) async {
+                              await guard(context, () => db.from('plans').update({'is_active': on}).eq('id', p['id']));
+                              refresh();
+                            },
+                          ),
+                          IconButton(
+                            tooltip: 'Delete package',
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () => remove(p),
+                          ),
+                        ])
                       : StatusChip(p['is_active'] == true ? 'active' : 'off'),
                   onTap: admin ? () => edit(p) : null,
                 ),

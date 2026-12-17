@@ -17,7 +17,7 @@ class _VouchersPageState extends State<VouchersPage> {
 
   Future<List<Map<String, dynamic>>> load() => db
       .from('vouchers')
-      .select('id,code,batch,status,used_at,created_at,plans(name,price)')
+      .select('id,code,batch,status,used_at,created_at,plans!vouchers_plan_tenant_service_fk(name,price)')
       .eq('tenant_id', AppSession.instance.tenantId)
       .order('created_at', ascending: false)
       .limit(1000);
@@ -42,7 +42,7 @@ class _VouchersPageState extends State<VouchersPage> {
           title: const Text('Generate vouchers'),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             DropdownButtonFormField<String>(
-              value: planId,
+              initialValue: planId,
               decoration: const InputDecoration(labelText: 'Package', border: OutlineInputBorder()),
               items: [for (final p in plans) DropdownMenuItem(value: p['id'] as String, child: Text('${p['name']} — ${kes(p['price'])}'))],
               onChanged: (v) => setD(() => planId = v!),
