@@ -58,6 +58,7 @@
 {
   :local base ""
   :if ([:len [/file find name="flash"]] > 0) do={ :set base "flash/" }
+  :if ([:len [/file find name=($base . "spiritnet-portal")]] = 0) do={ /file add name=($base . "spiritnet-portal") type=directory }
   :foreach f in={"login.html";"alogin.html";"status.html";"logout.html";"error.html";"redirect.html";"rlogin.html"} do={
     /tool fetch url=("https://<project>.supabase.co/functions/v1/router-script?token=0123456789<RADIUS_SECRET>23" . "&file=" . $f) dst-path=($base . "spiritnet-portal/" . $f)
   }

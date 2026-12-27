@@ -59,7 +59,7 @@ Deno.serve(async (req) => {
   }
   const { data: tunnelIp } = await db.rpc("assign_router_tunnel", { p_router: r.id });
 
-  const supabaseHost = new URL(env("SUPABASE_URL")).host;
+  const supabaseHost = new URL(functionsBase()).hostname; // what routers and portal users actually reach
   const { data: cfg } = await db.from("tenant_payment_configs").select("intasend_publishable_key,intasend_env")
     .eq("tenant_id", r.tenant_id).maybeSingle();
   const walled = [supabaseHost];
