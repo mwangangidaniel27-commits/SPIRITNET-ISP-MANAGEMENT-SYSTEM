@@ -31,6 +31,7 @@ class _VouchersPageState extends State<VouchersPage> {
         .eq('tenant_id', AppSession.instance.tenantId)
         .eq('service', 'hotspot')
         .eq('is_active', true)
+        .isFilter('archived_at', null)
         .order('sort_order');
     if (!mounted || plans.isEmpty) return;
     String planId = plans.first['id'];

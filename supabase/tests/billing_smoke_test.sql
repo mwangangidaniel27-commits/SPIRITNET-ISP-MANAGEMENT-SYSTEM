@@ -421,6 +421,55 @@ begin
   raise notice 'PASS router / tenant input validation';
 end $$;
 
+-- ---------------------------------------------------------------- package delete / archive
+do $$
+declare tA uuid := tst.id('tA'); unused uuid; used uuid; hot uuid; r jsonb; code text;
+begin
+  perform tst.as_service();
+  insert into plans(tenant_id, name, service, price, duration_minutes) values (tA, 'Unused', 'pppoe', 10, 60) returning id into unused;
+  insert into plans(tenant_id, name, service, price, duration_minutes) values (tA, 'Old Home', 'pppoe', 10, 60) returning id into used;
+  insert into plans(tenant_id, name, service, price, duration_minutes) values (tA, 'Old Hour', 'hotspot', 10, 60) returning id into hot;
+  insert into service_accounts(tenant_id, service, username, password, plan_id) values (tA, 'pppoe', 'oldsub', 'pw1secret', used);
+
+  perform tst.login(tst.id('a2'));
+  assert tst.fails(format('select delete_plan(%L)', unused), 'forbidden'), 'support cannot delete packages';
+  perform tst.login(tst.id('b1'));
+  assert tst.fails(format('select delete_plan(%L)', unused), 'forbidden'), 'other ISP cannot delete packages';
+
+  perform tst.login(tst.id('a1'));
+  assert delete_plan(unused)->>'result' = 'deleted', 'unused package is erased';
+  assert not exists (select 1 from plans where id = unused), 'unused package gone';
+  r := delete_plan(used);
+  assert r->>'result' = 'archived' and (r->>'subscribers')::int = 1, 'package with a subscriber is archived';
+  assert (select archived_at is not null and is_active and not is_public from plans where id = used),
+    'archived package is hidden but still renews';
+  assert tst.fails(format($q$insert into service_accounts(tenant_id,service,username,password,plan_id) values (%L,'pppoe','newsub','pw1secret',%L)$q$, tA, used), 'archived'),
+    'archived package cannot be given to a new account';
+
+  select v.code into code from generate_vouchers(hot, 1) v;
+  assert delete_plan(hot)->>'result' = 'archived', 'package with vouchers is archived';
+  assert tst.fails(format('select generate_vouchers(%L, 1)', hot), 'archived'), 'no new vouchers for archived package';
+  perform tst.as_service();
+  assert (redeem_voucher(tA, code)->>'ok')::boolean, 'voucher sold before archiving still works';
+  raise notice 'PASS package delete / archive';
+end $$;
+
+-- ---------------------------------------------------------------- router heartbeat + unambiguous joins
+do $$
+begin
+  perform tst.as_radius();
+  perform radius.agent_router_heartbeat(jsonb_build_array(jsonb_build_object(
+    'public_key', 'xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=', 'handshake', extract(epoch from now())::bigint)));
+  perform tst.as_service();
+  assert (select last_seen_at > now() - interval '1 minute' from routers where identity = 'snr-a-1'), 'heartbeat marks router online';
+  -- PostgREST cannot embed a table that is linked twice
+  assert not exists (
+    select 1 from pg_constraint where contype = 'f' and connamespace = 'public'::regnamespace
+    group by conrelid, confrelid having count(*) > 1 and bool_or(array_length(conkey, 1) = 1)
+       and bool_or(array_length(conkey, 1) > 1)), 'duplicate foreign keys make joins ambiguous';
+  raise notice 'PASS router heartbeat and joins';
+end $$;
+
 -- ---------------------------------------------------------------- reporting still works
 do $$
 declare r jsonb;
