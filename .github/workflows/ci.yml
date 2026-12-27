@@ -45,7 +45,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y freeradius freeradius-postgresql postgresql-client
       - run: npm install && npm test
         working-directory: radius/agent
-      - run: sudo -E env "PATH=$PATH" bash radius/agent/test/run_live.sh
+      # Ubuntu 26.04's sudo ignores -E, so hand the database settings over by name
+      - run: sudo env "PATH=$PATH" "PGHOST=$PGHOST" "PGUSER=$PGUSER" "PGPASSWORD=$PGPASSWORD" bash radius/agent/test/run_live.sh
 
   admin-app:
     runs-on: ubuntu-latest

@@ -48,6 +48,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
         .eq('tenant_id', AppSession.instance.tenantId)
         .eq('service', 'pppoe')
         .eq('is_active', true)
+        .isFilter('archived_at', null)
         .order('sort_order');
     if (!mounted) return;
     String? planId = plans.isNotEmpty ? plans.first['id'] : null;

@@ -74,3 +74,11 @@ Deno.test("install script (writes the example with placeholders)", async () => {
     .replaceAll("project.supabase.co", "<project>.supabase.co").replace(/# Generated .*/, "# Generated <timestamp>");
   await Deno.writeTextFile(new URL("../../../mikrotik/spiritnet-install.example.rsc", import.meta.url), example);
 });
+
+Deno.test("walled garden: a server given as an IP address is allowed by address, a domain by name", () => {
+  const byIp = buildInstallScript(router, { ...server, walledGarden: ["10.77.0.4"] });
+  assert(byIp.includes('walled-garden ip add dst-address=10.77.0.4 action=accept'), "IP uses dst-address");
+  assert(!byIp.includes('walled-garden ip add dst-host'), "RouterOS marks an IP in dst-host invalid");
+  const byName = buildInstallScript(router, server);
+  assert(byName.includes('walled-garden ip add dst-host="project.supabase.co" action=accept'), "domain uses dst-host");
+});

@@ -51,11 +51,13 @@ class _RoutersPageState extends State<RoutersPage> {
     refresh();
   }
 
-  Future<void> showInstall(Map r) async {
+  Future<void> showInstall(Map r, {bool regenerate = false}) async {
     String? cmd;
+    String? expires;
     await guard(context, () async {
-      final res = await db.functions.invoke('admin-api', body: {'action': 'install_command', 'router_id': r['id']});
+      final res = await db.functions.invoke('admin-api', body: {'action': 'install_command', 'router_id': r['id'], 'regenerate': regenerate});
       cmd = (res.data as Map)['command'] as String?;
+      expires = (res.data as Map)['expires_at'] as String?;
     });
     if (cmd == null || !mounted) return;
     await showDialog(
@@ -78,11 +80,21 @@ class _RoutersPageState extends State<RoutersPage> {
             Text('Hotspot: ${r['hotspot_interface']} (${r['hotspot_network']})   PPPoE: ${r['pppoe_interface']} (${r['pppoe_network']})',
                 style: const TextStyle(fontSize: 12)),
             const SizedBox(height: 6),
-            const Text('The install link contains secrets and expires in 24 hours. Opening this dialog again issues a new link '
-                'and cancels the old one. Do not share it.', style: TextStyle(fontSize: 12, color: Colors.red)),
+            Text('The install link contains secrets, so do not share it. It works until ${dateTime(expires)}. '
+                'If it has leaked, generate a new link to cancel this one.',
+                style: const TextStyle(fontSize: 12, color: Colors.red)),
           ]),
         ),
         actions: [
+          TextButton(
+            onPressed: () async {
+              if (!await confirm(ctx, 'Generate a new link? The command shown now will stop working.', action: 'Generate')) return;
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx);
+              if (mounted) await showInstall(r, regenerate: true);
+            },
+            child: const Text('Generate new link'),
+          ),
           TextButton(
             onPressed: () {
               Clipboard.setData(ClipboardData(text: cmd!));
