@@ -1,8 +1,9 @@
 // Authenticated admin actions that need server-side secrets (called from the Flutter admin app).
 //   {action:"register_c2b", tenant_id}
 //   {action:"request_payment", customer_id, phone?, amount}
-//   {action:"install_command", router_id}
+//   {action:"install_command", router_id, regenerate?}
 //   {action:"c2b_urls", tenant_id}
+import { reusableToken } from "../_shared/install_token.ts";
 import { adminClient, corsHeaders, functionsBase, json, loadPaymentConfig, normalizePhone, randomHex, sign, userClient } from "../_shared/util.ts";
 import { registerC2B } from "../_shared/daraja.ts";
 import { startPayment } from "../_shared/payments.ts";
@@ -55,13 +56,18 @@ Deno.serve(async (req) => {
         return json({ payment_id: out.payment_id });
       }
       case "install_command": {
-        const { data: r } = await db.from("routers").select("id,tenant_id").eq("id", body.router_id).maybeSingle();
+        const { data: r } = await db.from("routers").select("id,tenant_id,install_token,install_token_expires_at")
+          .eq("id", body.router_id).maybeSingle();
         if (!r || !(await can(r.tenant_id, ["owner", "admin"]))) return json({ error: "Forbidden" }, 403);
-        // fresh single-purpose token, valid 24h; any previously shown command stops working
-        const token = randomHex(18);
-        const expires = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
-        const { error: upErr } = await db.from("routers").update({ install_token: token, install_token_expires_at: expires }).eq("id", r.id);
-        if (upErr) throw upErr;
+        // the same link is shown until it is about to expire; "regenerate" cancels it (e.g. if it leaked)
+        let token = body.regenerate === true ? null : reusableToken(r.install_token, r.install_token_expires_at);
+        let expires = r.install_token_expires_at;
+        if (!token) {
+          token = randomHex(18);
+          expires = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+          const { error: upErr } = await db.from("routers").update({ install_token: token, install_token_expires_at: expires }).eq("id", r.id);
+          if (upErr) throw upErr;
+        }
         const url = `${functionsBase()}/router-script?token=${token}`;
         return json({
           url,

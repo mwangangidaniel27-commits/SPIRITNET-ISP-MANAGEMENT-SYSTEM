@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/format.dart';
 import '../../core/session.dart';
+import '../../ui/code_chip.dart';
 import '../../ui/widgets.dart';
 
 class VouchersPage extends StatefulWidget {
@@ -60,10 +61,8 @@ class _VouchersPageState extends State<VouchersPage> {
     );
     if (ok != true || !mounted) return;
     await guard(context, () async {
-      final rows = await db.rpc('generate_vouchers', params: {'p_plan': planId, 'p_qty': int.parse(qty.text)}) as List;
-      final text = rows.map((r) => r['code']).join('\n');
-      await Clipboard.setData(ClipboardData(text: text));
-    }, success: 'Vouchers generated and copied to clipboard for printing');
+      await db.rpc('generate_vouchers', params: {'p_plan': planId, 'p_qty': int.parse(qty.text)});
+    }, success: 'Vouchers generated. Click a code to copy it.');
     refresh();
   }
 
@@ -90,7 +89,7 @@ class _VouchersPageState extends State<VouchersPage> {
                   subtitle: Text('${b.value.where((v) => v['status'] == 'unused').length} unused of ${b.value.length}'),
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                     IconButton(
-                      tooltip: 'Copy unused codes',
+                      tooltip: 'Copy all unused codes',
                       icon: const Icon(Icons.copy),
                       onPressed: () {
                         Clipboard.setData(ClipboardData(
@@ -114,10 +113,7 @@ class _VouchersPageState extends State<VouchersPage> {
                   children: [
                     Wrap(spacing: 6, runSpacing: 6, children: [
                       for (final v in b.value)
-                        Chip(
-                          label: Text('${v['code']}', style: const TextStyle(fontFamily: 'monospace')),
-                          backgroundColor: v['status'] == 'unused' ? null : Theme.of(context).disabledColor.withValues(alpha: 0.1),
-                        ),
+                        CodeChip(code: '${v['code']}', unused: v['status'] == 'unused'),
                     ]),
                     const SizedBox(height: 12),
                   ],
